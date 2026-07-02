@@ -84,6 +84,32 @@ A branch name is validated *before any filesystem access*: the ref path is built
 This is a security boundary, and a test drives the whole command with a traversal name (`../../../evil`) to prove nothing is written outside `refs/heads`.
 Creating a branch is deliberately *not* journaled: it loses no work, so there is nothing for `kit undo` to protect, and journaling it would push the destructive operations users actually reach undo for (a bad commit) down the undo stack behind a harmless bookmark. Branch *deletion*, which can lose a branch, is where journaling will earn its keep.
 
+### Switching branches
+
+`kit switch <branch>` moves onto an existing branch - the second half of git's overloaded `checkout`, kept as its own verb precisely because switching, creating, and restoring are unrelated jobs.
+It does two things: it materializes the branch's snapshot into the working tree, and it points `HEAD` at the branch.
+
+The branch must already exist; switching never creates one (that is `kit branch`'s job), so a name that is not a born branch is a clear error rather than a silent creation.
+The name is validated with the same traversal-proof rules as `kit branch`, since it too becomes a ref path.
+
+Materialization reuses kit's comparable *manifests*: the target's `TreeManifest` describes what the working tree should hold, and a read-only `Scan` describes what it holds now.
+`worktree.Checkout` reconciles the two - it writes or overwrites every file whose content or mode differs, deletes every file the target no longer has, and prunes any directory a deletion leaves empty.
+Deletions run before writes, so a path that flips between a file and a directory across the two branches (a file `a` becoming a directory `a/b`, or the reverse) resolves cleanly in either direction.
+The prune walk stops at the repository root and only ever removes a directory strictly inside it, so it can never climb out of the working tree; and `os.WriteFile` will not change a pre-existing file's mode, so an execute-bit flip is applied with an explicit `chmod`.
+
+Safety is the whole point of the command, and it is the same safety property `kit undo` has, applied to the working tree instead of a ref.
+Before touching a single byte, switch compares the working tree against the current commit; if they differ, switching would overwrite uncommitted changes that no commit is holding, so it refuses and lists them, leaving both the working tree and `HEAD` exactly as they were.
+Every fallible read - resolving the target, building its manifest, scanning the working tree - happens before the first write, and the working tree is materialized before `HEAD` moves: a switch that fails partway leaves `HEAD` on the old branch so `kit status` shows the mismatch honestly, rather than moving `HEAD` first and making a failed switch look clean.
+
+Switching is deliberately *not* journaled, for the same reason branch creation is not and consistent with `kit undo`'s defining guarantee that undo never touches the working tree.
+A switch loses no committed work - the branch you left still points where it did, and because switch refuses on a dirty tree there are no uncommitted changes to lose - so there is nothing for undo to protect.
+Journaling it would also break undo's contract: reversing a switch would have to restore the working tree, which undo, by design, must never do.
+Symlinks and other files kit cannot represent are outside both manifests, so switch leaves them untouched, consistent with kit skipping them everywhere else.
+
+The safety check compares the working tree against the *current* commit only, never the target, which makes it deliberately conservative in one reachable corner: after `kit undo` un-borns the current branch, the working tree still holds files that branch no longer records, so switch reports them as uncommitted and refuses even if the target branch holds exactly those files.
+This errs toward refusing rather than toward silently overwriting - the correct direction - and the way forward is to commit (or undo further) first; comparing the working tree against the target as well is a future refinement.
+Switch is also the first command that makes `kit undo` visibly affect a branch you are not standing on: commit on `main`, `kit switch feature`, then `kit undo` rewinds `main` (the most recent journaled operation) while you stand on `feature`, working tree untouched - consistent with undo always reversing the most recent history-changing operation.
+
 ### Committing without an index
 
 `kit commit` is the porcelain that realizes the two-state model.
@@ -169,6 +195,7 @@ Implemented:
 - `kit status`: a single list of what differs between the working tree and the last commit (`new`, `modified`, `deleted`), not git's staged/unstaged/untracked split. It is built on two comparable *manifests* - a flat `path -> {mode, id}` view. `worktree.Scan` produces one from the working tree (read-only: it computes ids without writing), and `worktree.TreeManifest` produces one from a committed tree. `Scan` is the read-only twin of `Snapshot` and shares its skip rules, and a pinned invariant test asserts `Scan` and `Snapshot` agree - so status can never claim a file that a commit would not capture, or vice versa.
 - `kit diff`: the content of each change status reports, rendered as a unified diff. It reuses the very same `committedManifest`/`diffManifests` comparison status does, so the two commands can never disagree about which files changed (a first-class test asserts the set of paths `diff` prints a section for equals status's change set). The line differ lives in its own package, `internal/textdiff`, implementing Myers' O(ND) algorithm; its correctness is guarded not by a pinned output (which would be circular for a diff algorithm) but by a property test asserting the edit script reconstructs both inputs, over thousands of generated pairs. Added and deleted files diff against `/dev/null`, a mode-only change prints only its mode lines, and a binary file (detected by a NUL byte) is reported without a body.
 - `kit branch`: lists branches or creates one (never switches), the first of the distinct branch/switch/restore commands that replace git's overloaded `checkout`. `internal/repo` owns the ref-facing primitives - `ListBranches` (a recursive, dot-file-skipping walk of `refs/heads`), `ValidBranchName` (the traversal-proof validator), and `BranchRef` - and the porcelain adds the friendlier behavior: showing an unborn current branch git would hide, and refusing to create a branch before the first commit. Branch creation is intentionally left out of the operation journal (see *Branching* above).
+- `kit switch`: moves onto an existing branch, the second of those commands. It materializes the branch's snapshot into the working tree via `worktree.Checkout` (write differing files, delete removed ones, prune emptied directories) and points `HEAD` at the branch with `repo.SetHeadBranch`. It refuses when the working tree has uncommitted changes - kit's `undo`-style safety property applied to files - leaving the working tree and `HEAD` untouched, and it is not journaled (see *Switching branches* above).
 
 ### Diff is byte-consistent with status by construction
 
@@ -179,7 +206,7 @@ The "no newline at end of file" marker is a rendering detail applied after the c
 
 Next, in dependency order:
 
-1. `kit switch` (move `HEAD` to a branch, materializing its tree into the working tree and refusing to lose uncommitted work), `kit branch -d` (journaled deletion, so `kit undo` can bring a lost branch back), and `kit merge`.
+1. `kit branch -d` (journaled deletion, so `kit undo` can bring a lost branch back) and `kit merge` (joining two branches, which the multi-parent commit format already anticipates).
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
 3. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.
 4. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.

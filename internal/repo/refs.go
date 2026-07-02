@@ -51,6 +51,38 @@ func (l Layout) refPath(ref string) string {
 	return filepath.Join(l.Meta, filepath.FromSlash(ref))
 }
 
+// SetHeadBranch atomically points HEAD at the branch ref (e.g. "refs/heads/main")
+// as a symbolic reference, so kit follows that branch from now on. It is how
+// kit switch moves between branches. Callers pass a full ref path; the ref's own
+// existence (the branch may be unborn) is not this function's concern.
+func SetHeadBranch(l Layout, ref string) error {
+	if ref == "" {
+		return fmt.Errorf("HEAD ref must not be empty")
+	}
+	return atomicWrite(l.HeadFile(), []byte(symbolicPrefix+ref+"\n"))
+}
+
+// atomicWrite writes data to path via a temporary file in the same directory
+// then renames it into place, so a reader never sees a half-written file.
+func atomicWrite(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // harmless no-op once the rename succeeds
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
 // ReadRef returns the commit id a ref points at. It returns ErrRefNotFound if
 // the ref does not exist yet, which callers should treat as an unborn branch.
 func ReadRef(l Layout, ref string) (string, error) {

@@ -11,7 +11,7 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`, and `kit branch` (list/create) are in place; switching branches (`kit switch`) is next on the roadmap.
+> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`, `kit branch` (list/create), and `kit switch` (move between branches) are in place; journaled branch deletion and merge are next on the roadmap.
 
 ## Build
 
@@ -37,6 +37,10 @@ kit status                     # one list of what changed since the last commit
 kit commit -m "second commit"
 kit undo                       # take it back - moves main to the previous commit
                                # your note.txt is left exactly as it is
+
+kit branch feature            # create a branch at the current commit (no switch)
+kit switch feature            # move onto it; the working tree follows HEAD
+kit switch main               # ...and back; kit refuses if you have uncommitted work
 ```
 
 `kit commit` snapshots your working tree exactly as it is - there is no staging
@@ -63,11 +67,16 @@ that operation, undo refuses rather than discard the newer state. A second
 `kit branch` is two clearly separate jobs, not git's one overloaded `checkout`:
 with no argument it lists your branches (marking the one you are on, and showing
 even an unborn current branch that git would hide), and with a name it creates a
-new branch pointing at the current commit without switching to it. Moving between
-branches is a different command, `kit switch` (on the roadmap), because listing,
-creating, and moving between branches are unrelated jobs that should not share a
-verb. Branch names are validated so one can never escape the repository's
-metadata directory.
+new branch pointing at the current commit without switching to it. Branch names
+are validated so one can never escape the repository's metadata directory.
+
+`kit switch <branch>` moves onto another branch - the second half of git's
+overloaded `checkout`, kept as its own verb. It updates your working tree to
+match the branch's snapshot (writing files it has, removing files it does not,
+and pruning any directory left empty) and points `HEAD` at it. It is safe by
+default: if you have uncommitted changes that switching would overwrite, kit
+refuses and leaves your working tree and `HEAD` exactly as they were, rather than
+silently discarding work.
 
 ## Commands
 
@@ -79,6 +88,7 @@ metadata directory.
 | `kit commit -m <message>` | Record the working tree as a new commit |
 | `kit log` | Show the commit history of the current branch |
 | `kit branch [name]` | List branches, or create a new one |
+| `kit switch <branch>` | Move to another branch, updating the working tree |
 | `kit undo` | Safely reverse the most recent history-changing operation |
 | `kit help` | List all commands |
 | `kit version` | Print the kit version |

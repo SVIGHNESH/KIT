@@ -51,6 +51,30 @@ func TestReadHeadDetached(t *testing.T) {
 	}
 }
 
+func TestSetHeadBranch(t *testing.T) {
+	l := initRepo(t)
+	// Point HEAD at a different branch, as kit switch does. It must remain a
+	// symbolic ref (not a detached commit id) and name exactly that branch.
+	ref := "refs/heads/feature/login"
+	if err := SetHeadBranch(l, ref); err != nil {
+		t.Fatalf("SetHeadBranch: %v", err)
+	}
+	head, err := ReadHead(l)
+	if err != nil {
+		t.Fatalf("ReadHead: %v", err)
+	}
+	if !head.Symbolic || head.Ref != ref {
+		t.Errorf("HEAD = %+v, want a symbolic ref to %q", head, ref)
+	}
+}
+
+func TestSetHeadBranchRejectsEmpty(t *testing.T) {
+	l := initRepo(t)
+	if err := SetHeadBranch(l, ""); err == nil {
+		t.Fatal("SetHeadBranch(\"\") should fail rather than write an empty HEAD")
+	}
+}
+
 func TestReadRefUnbornBranch(t *testing.T) {
 	l := initRepo(t)
 	// A freshly initialized repo has HEAD -> refs/heads/main but no such ref
