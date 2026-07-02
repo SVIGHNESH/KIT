@@ -37,7 +37,7 @@ func runHashObject(env *Env, args []string) error {
 		return err
 	}
 
-	id, err := store.Write(objects.Blob, content)
+	id, err := store.Write(objects.KindBlob, content)
 	if err != nil {
 		return err
 	}

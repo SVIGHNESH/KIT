@@ -12,7 +12,7 @@ func TestWriteReadRoundTrip(t *testing.T) {
 	s := NewStore(t.TempDir())
 	content := []byte("hello, kit\n")
 
-	id, err := s.Write(Blob, content)
+	id, err := s.Write(KindBlob, content)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -24,8 +24,8 @@ func TestWriteReadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if kind != Blob {
-		t.Errorf("kind = %q, want %q", kind, Blob)
+	if kind != KindBlob {
+		t.Errorf("kind = %q, want %q", kind, KindBlob)
 	}
 	if !bytes.Equal(got, content) {
 		t.Errorf("content = %q, want %q", got, content)
@@ -34,10 +34,10 @@ func TestWriteReadRoundTrip(t *testing.T) {
 
 func TestIDIsDeterministic(t *testing.T) {
 	content := []byte("determinism")
-	if ID(Blob, content) != ID(Blob, content) {
+	if ID(KindBlob, content) != ID(KindBlob, content) {
 		t.Error("ID is not stable for identical input")
 	}
-	if ID(Blob, content) == ID(Blob, []byte("different")) {
+	if ID(KindBlob, content) == ID(KindBlob, []byte("different")) {
 		t.Error("ID collided for different input")
 	}
 }
@@ -46,11 +46,11 @@ func TestWriteIsIdempotent(t *testing.T) {
 	s := NewStore(t.TempDir())
 	content := []byte("write me twice")
 
-	id1, err := s.Write(Blob, content)
+	id1, err := s.Write(KindBlob, content)
 	if err != nil {
 		t.Fatalf("first Write: %v", err)
 	}
-	id2, err := s.Write(Blob, content)
+	id2, err := s.Write(KindBlob, content)
 	if err != nil {
 		t.Fatalf("second Write: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestObjectIsShardedAndImmutable(t *testing.T) {
 	dir := t.TempDir()
 	s := NewStore(dir)
 
-	id, err := s.Write(Blob, []byte("shard me"))
+	id, err := s.Write(KindBlob, []byte("shard me"))
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestReadRejectsBadID(t *testing.T) {
 
 func TestHas(t *testing.T) {
 	s := NewStore(t.TempDir())
-	id, err := s.Write(Blob, []byte("present"))
+	id, err := s.Write(KindBlob, []byte("present"))
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}

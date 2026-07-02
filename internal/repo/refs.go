@@ -1,0 +1,113 @@
+package repo
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/openencrypt/kit/internal/objects"
+)
+
+// ErrRefNotFound is returned when a reference does not exist yet. This is the
+// normal state of a branch that has no commits (an "unborn" branch), not an
+// error condition callers must treat as fatal.
+var ErrRefNotFound = errors.New("reference not found")
+
+const symbolicPrefix = "ref: "
+
+// Head describes what HEAD points at. In the common case HEAD is symbolic and
+// names a branch (Symbolic is true, Ref is e.g. "refs/heads/main"). A detached
+// HEAD points straight at a commit (Symbolic is false, Target is the commit id).
+type Head struct {
+	Symbolic bool
+	Ref      string // branch ref path when Symbolic, e.g. "refs/heads/main"
+	Target   string // commit id when detached
+}
+
+// ReadHead reads and parses the HEAD file.
+func ReadHead(l Layout) (Head, error) {
+	data, err := os.ReadFile(l.HeadFile())
+	if err != nil {
+		return Head{}, err
+	}
+	text := strings.TrimSpace(string(data))
+	if rest, ok := strings.CutPrefix(text, symbolicPrefix); ok {
+		ref := strings.TrimSpace(rest)
+		if ref == "" {
+			return Head{}, fmt.Errorf("HEAD names an empty ref")
+		}
+		return Head{Symbolic: true, Ref: ref}, nil
+	}
+	if err := objects.ValidateID(text); err != nil {
+		return Head{}, fmt.Errorf("HEAD: %w", err)
+	}
+	return Head{Target: text}, nil
+}
+
+// refPath resolves a ref name like "refs/heads/main" to its file inside .kit.
+func (l Layout) refPath(ref string) string {
+	return filepath.Join(l.Meta, filepath.FromSlash(ref))
+}
+
+// ReadRef returns the commit id a ref points at. It returns ErrRefNotFound if
+// the ref does not exist yet, which callers should treat as an unborn branch.
+func ReadRef(l Layout, ref string) (string, error) {
+	data, err := os.ReadFile(l.refPath(ref))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%s: %w", ref, ErrRefNotFound)
+		}
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if err := objects.ValidateID(id); err != nil {
+		return "", fmt.Errorf("%s: %w", ref, err)
+	}
+	return id, nil
+}
+
+// UpdateRef atomically points ref at the given commit id, creating the ref (and
+// any missing parent directories) if it does not exist. Unlike objects, refs
+// are mutable, so the file is left writable.
+func UpdateRef(l Layout, ref, id string) error {
+	if err := objects.ValidateID(id); err != nil {
+		return fmt.Errorf("%s: %w", ref, err)
+	}
+	dst := l.refPath(ref)
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".tmp-ref-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // harmless no-op once the rename succeeds
+
+	if _, err := tmp.WriteString(id + "\n"); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, dst)
+}
+
+// ResolveHead returns the commit id HEAD ultimately points at. It returns
+// ErrRefNotFound when HEAD is a symbolic ref to an unborn branch (no commits
+// yet), which is the state of a freshly initialized repository.
+func ResolveHead(l Layout) (string, error) {
+	head, err := ReadHead(l)
+	if err != nil {
+		return "", err
+	}
+	if head.Symbolic {
+		return ReadRef(l, head.Ref)
+	}
+	return head.Target, nil
+}

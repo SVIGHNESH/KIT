@@ -30,9 +30,14 @@ const IDLen = sha256.Size * 2
 type Kind string
 
 const (
-	// Blob is opaque file content.
-	Blob Kind = "blob"
-	// Tree and Commit kinds are added as history support lands.
+	// KindBlob is opaque file content.
+	KindBlob Kind = "blob"
+	// KindTree is a directory listing: a set of named entries, each pointing
+	// at a blob (a file) or another tree (a subdirectory).
+	KindTree Kind = "tree"
+	// KindCommit is a snapshot of a tree plus history metadata (parents,
+	// author, committer, message).
+	KindCommit Kind = "commit"
 )
 
 // ErrNotFound is returned when an object id is not present in the store.
