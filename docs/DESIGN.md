@@ -77,12 +77,36 @@ Ref writes are atomic (write-to-temp then rename); unlike objects, refs are muta
 
 ### Branching
 
-`kit branch` lists branches (no argument) or creates one (a name), and never switches - moving between branches is `kit switch`'s job.
+`kit branch` lists branches (no argument), creates one (a name), or deletes one (`-d <name>`), and never switches - moving between branches is `kit switch`'s job.
 Listing walks `refs/heads` recursively so a slash-containing name like `feature/login` is reported whole, marks the current branch with `*`, and - unlike git - shows even an unborn current branch (`* main (no commits yet)`) so a fresh repository never leaves you guessing which branch you are on.
 Creation points the new branch at the commit `HEAD` resolves to, refuses a name that already exists, and refuses outright on an unborn branch because there is no commit to point at.
 A branch name is validated *before any filesystem access*: the ref path is built by joining the name onto `.kit`, which would resolve `..` and absolute components to a location outside the repository, so the validator rejects `..`, empty components, leading and trailing slashes, control characters, and git's reserved ref characters.
 This is a security boundary, and a test drives the whole command with a traversal name (`../../../evil`) to prove nothing is written outside `refs/heads`.
-Creating a branch is deliberately *not* journaled: it loses no work, so there is nothing for `kit undo` to protect, and journaling it would push the destructive operations users actually reach undo for (a bad commit) down the undo stack behind a harmless bookmark. Branch *deletion*, which can lose a branch, is where journaling will earn its keep.
+Creating a branch is deliberately *not* journaled: it loses no work, so there is nothing for `kit undo` to protect, and journaling it would push the destructive operations users actually reach undo for (a bad commit) down the undo stack behind a harmless bookmark. Branch *deletion*, which can lose a branch, is where journaling earns its keep.
+
+#### Deleting a branch, safely
+
+`kit branch -d <name>` removes a branch, and it is where kit's undo thesis pays off most visibly.
+git splits deletion into `-d` (refuse if the branch holds commits no other branch has) and `-D` (delete anyway), and even then a mistaken `-D` leaves you reconstructing the lost tip from the reflog.
+That whole apparatus exists because in git a deletion can silently lose work.
+kit needs none of it: it has a single delete verb, and instead of guarding the deletion it makes the deletion *reversible*.
+The removal is recorded in the operation journal first, so `kit undo` restores the branch at exactly the commit it held - the same ref-only, working-tree-untouched undo that reverses a commit, applied to a deletion.
+The deletion's journal `Change` records the branch moving from its commit id to the empty value (a removed ref), which is the mirror image of the initial commit that created a branch from nothing; undo reverses it by writing the id back.
+
+Two safety properties make this trustworthy.
+First, deletion refuses to remove the branch `HEAD` is on: doing so would strand `HEAD` on a ref that no longer exists.
+Under a detached `HEAD` there is no current branch, so any branch may be deleted.
+Second, and unlike every other journaled operation, deletion writes its journal entry *before* touching the ref, and aborts the whole command if that write fails.
+This is a deliberate departure from the commit path, where the journal is written last.
+The asymmetry is principled: a commit's durable artifact is the commit object, which exists on its own, so a failed journal write only makes the commit invisible to undo - the work is still safe.
+A deleted branch's recoverability, by contrast, lives *entirely* in the journal entry, so if kit cannot record the deletion it must not perform it, or "run `kit undo` to bring it back" would be a lie.
+The residual case - journal written, but the ref removal then fails - is self-neutralizing: undo's safety check sees the ref still holds its id (not the recorded empty value) and refuses, so nothing is corrupted.
+
+Deletion is validated with the same traversal-proof rules as creation, and this matters more here because the sink is `os.Remove`: an unvalidated `kit branch -d ../../HEAD` would resolve to `.kit/HEAD` and *delete* it.
+A dedicated test drives the whole command with that name and asserts both that it is refused and that `.kit/HEAD` still exists afterward, since "returns an error" alone would not prove the file was not removed.
+
+Because a slash-named branch like `feature/login` is stored as a nested ref file, removing it would leave an empty `refs/heads/feature` directory that a later plain branch named `feature` could not be created over; `repo.DeleteRef` therefore prunes the empty parent directories a removal leaves, using the same bounded walk as `worktree.Checkout` (stopping at `refs/heads`, so no structural directory `init` created is ever removed).
+One inherent limitation remains and is shared with git: kit's file-based refs cannot hold both `feature` and `feature/login` at once (git's loose refs cannot either), so creating or restoring a branch whose name collides this way fails rather than corrupting the namespace - a directory/file-conflict guard at branch creation, matching git's, is future work.
 
 ### Switching branches
 
@@ -196,6 +220,7 @@ Implemented:
 - `kit diff`: the content of each change status reports, rendered as a unified diff. It reuses the very same `committedManifest`/`diffManifests` comparison status does, so the two commands can never disagree about which files changed (a first-class test asserts the set of paths `diff` prints a section for equals status's change set). The line differ lives in its own package, `internal/textdiff`, implementing Myers' O(ND) algorithm; its correctness is guarded not by a pinned output (which would be circular for a diff algorithm) but by a property test asserting the edit script reconstructs both inputs, over thousands of generated pairs. Added and deleted files diff against `/dev/null`, a mode-only change prints only its mode lines, and a binary file (detected by a NUL byte) is reported without a body.
 - `kit branch`: lists branches or creates one (never switches), the first of the distinct branch/switch/restore commands that replace git's overloaded `checkout`. `internal/repo` owns the ref-facing primitives - `ListBranches` (a recursive, dot-file-skipping walk of `refs/heads`), `ValidBranchName` (the traversal-proof validator), and `BranchRef` - and the porcelain adds the friendlier behavior: showing an unborn current branch git would hide, and refusing to create a branch before the first commit. Branch creation is intentionally left out of the operation journal (see *Branching* above).
 - `kit switch`: moves onto an existing branch, the second of those commands. It materializes the branch's snapshot into the working tree via `worktree.Checkout` (write differing files, delete removed ones, prune emptied directories) and points `HEAD` at the branch with `repo.SetHeadBranch`. It refuses when the working tree has uncommitted changes - kit's `undo`-style safety property applied to files - leaving the working tree and `HEAD` untouched, and it is not journaled (see *Switching branches* above).
+- `kit branch -d`: deletes a branch, journaled so `kit undo` restores it at exactly the commit it held - kit's answer to git's lossy `-d`/`-D` split and reflog recovery. It refuses to delete the current branch, and, uniquely among journaled operations, writes its journal entry *before* removing the ref and aborts if that write fails, because the branch's recoverability lives entirely in that entry (see *Deleting a branch, safely* above).
 
 ### Diff is byte-consistent with status by construction
 
@@ -206,7 +231,8 @@ The "no newline at end of file" marker is a rendering detail applied after the c
 
 Next, in dependency order:
 
-1. `kit branch -d` (journaled deletion, so `kit undo` can bring a lost branch back) and `kit merge` (joining two branches, which the multi-parent commit format already anticipates).
+1. `kit merge` (joining two branches, which the multi-parent commit format already anticipates).
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
 3. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.
 4. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
+5. A directory/file-conflict guard at branch creation (matching git), so `feature` and `feature/login` cannot be attempted at once and restoring a deleted branch never hits a cryptic namespace-conflict error.

@@ -11,7 +11,7 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`, `kit branch` (list/create), and `kit switch` (move between branches) are in place; journaled branch deletion and merge are next on the roadmap.
+> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`, `kit branch` (list/create/journaled delete), and `kit switch` (move between branches) are in place; merge is next on the roadmap.
 
 ## Build
 
@@ -41,6 +41,9 @@ kit undo                       # take it back - moves main to the previous commi
 kit branch feature            # create a branch at the current commit (no switch)
 kit switch feature            # move onto it; the working tree follows HEAD
 kit switch main               # ...and back; kit refuses if you have uncommitted work
+
+kit branch -d feature         # delete a branch - no -d/-D split, no reflog needed
+kit undo                       # ...because deletion is undoable: feature is back
 ```
 
 `kit commit` snapshots your working tree exactly as it is - there is no staging
@@ -64,10 +67,14 @@ cannot lose work the way `git reset --hard` can. If the branch has moved on sinc
 that operation, undo refuses rather than discard the newer state. A second
 `kit undo` reverses the commit before that one.
 
-`kit branch` is two clearly separate jobs, not git's one overloaded `checkout`:
+`kit branch` is several clearly separate jobs, not git's one overloaded `checkout`:
 with no argument it lists your branches (marking the one you are on, and showing
-even an unborn current branch that git would hide), and with a name it creates a
-new branch pointing at the current commit without switching to it. Branch names
+even an unborn current branch that git would hide), with a name it creates a
+new branch pointing at the current commit without switching to it, and with
+`-d <name>` it deletes a branch. Deletion has no `-d`/`-D` split and needs no
+reflog: because the removal is journaled, `kit undo` brings the branch back at
+exactly the commit it held, so kit can make deletion safe by making it
+reversible rather than by refusing it. Branch names
 are validated so one can never escape the repository's metadata directory.
 
 `kit switch <branch>` moves onto another branch - the second half of git's
@@ -88,6 +95,7 @@ silently discarding work.
 | `kit commit -m <message>` | Record the working tree as a new commit |
 | `kit log` | Show the commit history of the current branch |
 | `kit branch [name]` | List branches, or create a new one |
+| `kit branch -d <name>` | Delete a branch (journaled, so `kit undo` restores it) |
 | `kit switch <branch>` | Move to another branch, updating the working tree |
 | `kit undo` | Safely reverse the most recent history-changing operation |
 | `kit help` | List all commands |

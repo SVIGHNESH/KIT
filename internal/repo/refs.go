@@ -133,13 +133,43 @@ func UpdateRef(l Layout, ref, id string) error {
 // DeleteRef removes a reference, returning nil if it does not exist so that
 // deleting an unborn branch's (absent) ref is a harmless no-op. kit undo uses
 // it to reverse an operation that created a ref - undoing the first commit on a
-// branch returns that branch to its unborn state.
+// branch returns that branch to its unborn state - and kit branch -d uses it to
+// delete a branch.
+//
+// A slash-containing name like "feature/login" is stored as a nested ref file
+// (refs/heads/feature/login), so removing it would otherwise leave an empty
+// "feature" directory behind, which would then block creating a plain branch
+// named "feature" (ReadRef would hit the directory). DeleteRef therefore prunes
+// the empty parent directories the removal leaves, stopping at refs/heads so it
+// can never remove a structural directory that Init created.
 func DeleteRef(l Layout, ref string) error {
-	err := os.Remove(l.refPath(ref))
+	refPath := l.refPath(ref)
+	err := os.Remove(refPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	pruneEmptyDirs(l.HeadsDir(), filepath.Dir(refPath))
+	return nil
+}
+
+// pruneEmptyDirs removes dir and its ancestors while they are empty, stopping at
+// (and never removing or ascending above) boundary. The HasPrefix guard is the
+// safety boundary: only a directory strictly inside boundary is ever removed, so
+// the walk can never remove refs/heads itself or anything above it. A non-empty
+// directory makes os.Remove fail, which ends the walk; a ref whose parent is
+// boundary (a single-component branch like "main") prunes nothing. Failures are
+// deliberately ignored - a leftover empty directory is cosmetic, never a
+// correctness problem, and the ref removal that mattered already succeeded.
+func pruneEmptyDirs(boundary, dir string) {
+	for strings.HasPrefix(dir, boundary+string(filepath.Separator)) {
+		if err := os.Remove(dir); err != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // ResolveHead returns the commit id HEAD ultimately points at. It returns

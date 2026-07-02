@@ -3,6 +3,7 @@ package repo
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -158,5 +159,76 @@ func TestResolveHeadAfterCommit(t *testing.T) {
 	}
 	if got != idA {
 		t.Errorf("ResolveHead = %q, want %q", got, idA)
+	}
+}
+
+// TestDeleteRefPrunesEmptyParent verifies that deleting a nested ref removes the
+// empty directory it leaves behind, so a later plain branch reusing that name is
+// not blocked by a stale directory - the namespace-corruption bug that deleting
+// a slash-named branch would otherwise cause.
+func TestDeleteRefPrunesEmptyParent(t *testing.T) {
+	l := initRepo(t)
+	if err := UpdateRef(l, "refs/heads/feature/login", idA); err != nil {
+		t.Fatalf("UpdateRef: %v", err)
+	}
+	if err := DeleteRef(l, "refs/heads/feature/login"); err != nil {
+		t.Fatalf("DeleteRef: %v", err)
+	}
+
+	// The now-empty "feature" directory must be gone...
+	if _, err := os.Stat(filepath.Join(l.HeadsDir(), "feature")); !os.IsNotExist(err) {
+		t.Errorf("empty parent directory survived deletion: stat err = %v", err)
+	}
+	// ...so a plain branch named "feature" can be created where the directory was.
+	if err := UpdateRef(l, "refs/heads/feature", idB); err != nil {
+		t.Errorf("could not create branch 'feature' after deleting 'feature/login': %v", err)
+	}
+	// And refs/heads itself, a structural directory Init created, must survive.
+	if info, err := os.Stat(l.HeadsDir()); err != nil || !info.IsDir() {
+		t.Errorf("refs/heads was removed by pruning: info = %v, err = %v", info, err)
+	}
+}
+
+// TestDeleteRefKeepsNonEmptyParent verifies pruning stops at a directory that
+// still holds another ref: deleting one sibling must not remove the shared
+// parent or disturb the other.
+func TestDeleteRefKeepsNonEmptyParent(t *testing.T) {
+	l := initRepo(t)
+	if err := UpdateRef(l, "refs/heads/feature/a", idA); err != nil {
+		t.Fatalf("UpdateRef a: %v", err)
+	}
+	if err := UpdateRef(l, "refs/heads/feature/b", idB); err != nil {
+		t.Fatalf("UpdateRef b: %v", err)
+	}
+	if err := DeleteRef(l, "refs/heads/feature/a"); err != nil {
+		t.Fatalf("DeleteRef a: %v", err)
+	}
+
+	// The shared "feature" directory must remain because "b" still lives there.
+	if _, err := os.Stat(filepath.Join(l.HeadsDir(), "feature")); err != nil {
+		t.Errorf("shared parent directory was removed while a sibling remained: %v", err)
+	}
+	got, err := ReadRef(l, "refs/heads/feature/b")
+	if err != nil {
+		t.Fatalf("sibling ref disturbed by deletion: %v", err)
+	}
+	if got != idB {
+		t.Errorf("sibling ref = %q, want %q", got, idB)
+	}
+}
+
+// TestDeleteRefKeepsHeadsDir verifies deleting a single-component branch never
+// touches refs/heads (the branch's parent is the boundary itself), so the walk
+// prunes nothing.
+func TestDeleteRefKeepsHeadsDir(t *testing.T) {
+	l := initRepo(t)
+	if err := UpdateRef(l, "refs/heads/main", idA); err != nil {
+		t.Fatalf("UpdateRef: %v", err)
+	}
+	if err := DeleteRef(l, "refs/heads/main"); err != nil {
+		t.Fatalf("DeleteRef: %v", err)
+	}
+	if info, err := os.Stat(l.HeadsDir()); err != nil || !info.IsDir() {
+		t.Errorf("refs/heads was removed by deleting a top-level branch: info = %v, err = %v", info, err)
 	}
 }

@@ -22,8 +22,9 @@ import (
 // the format extensible: new history-changing commands add a new value here
 // rather than a new field.
 const (
-	OpCommit = "commit"
-	OpUndo   = "undo"
+	OpCommit       = "commit"
+	OpUndo         = "undo"
+	OpBranchDelete = "branch-delete"
 )
 
 // Change records one reference transition an operation made: Ref moved from Old
