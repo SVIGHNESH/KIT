@@ -1,0 +1,56 @@
+# kit
+
+A friendlier, safer version control system.
+
+kit is a from-scratch VCS built in Go.
+It keeps the parts of git that work well - content-addressable storage and immutable history - and removes the three rough edges that cost developers the most time:
+
+1. **No confusing staging area.** kit has a two-state model: your working tree and your history. There is no index to forget about or get out of sync.
+2. **A consistent, discoverable command surface.** One command does one job, names are predictable, and `kit help` shows you everything.
+3. **Safe, first-class undo.** Every history-changing operation is journaled, and `kit undo` reverses the last one without silently losing work.
+
+See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
+
+> Status: early. The content-addressable object store is in place; commits, history, and undo are on the roadmap.
+
+## Build
+
+```sh
+go build -o kit .
+```
+
+## Try it
+
+```sh
+mkdir demo && cd demo
+kit init                       # Initialized empty kit repository in .../demo/.kit
+echo "hello, kit" > note.txt
+kit hash-object note.txt       # prints the object id (a SHA-256 hash)
+kit cat-object <id>            # prints "hello, kit" back
+```
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `kit init [dir]` | Create an empty kit repository |
+| `kit help` | List all commands |
+| `kit version` | Print the kit version |
+
+### Low-level (plumbing)
+
+These expose the object store directly.
+They exist to build and test the foundation; the everyday, friendly commands (`commit`, `log`, `undo`) are on the roadmap and will not require touching these.
+
+| Command | Description |
+| --- | --- |
+| `kit hash-object <file>` | Store a file in the object database and print its id |
+| `kit cat-object <id>` | Print the contents of a stored object |
+
+## Development
+
+```sh
+go test ./...     # run the test suite
+go vet ./...      # static checks
+gofmt -l .        # formatting (should print nothing)
+```

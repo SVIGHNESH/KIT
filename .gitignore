@@ -1,0 +1,6 @@
+# Compiled kit binary
+/kit
+
+# Go build/test artifacts
+*.test
+*.out
