@@ -281,7 +281,7 @@ The "no newline at end of file" marker is a rendering detail applied after the c
 
 Next, in dependency order:
 
-1. The three-way case of `kit merge` (joining two *diverged* branches into a merge commit, which the multi-parent commit format already anticipates). Fast-forward and up-to-date merges are done; this adds the merge base (`history` already has the ancestry walk to build it on), a three-way tree merge, and conflict handling.
+1. The three-way case of `kit merge` (joining two *diverged* branches into a merge commit, which the multi-parent commit format already anticipates). Fast-forward and up-to-date merges are done, and the merge base is now found by `history.MergeBase` (the best common ancestor(s): the maximal common ancestors, git's definition - a single point for a clean divergence, more than one for a criss-cross, and an empty result, distinct from up-to-date, when two branches share no history). What remains is a three-way tree merge that reconciles both sides against that base, conflict handling, and writing the two-parent merge commit.
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
 3. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
 4. A directory/file-conflict guard at branch creation (matching git), so `feature` and `feature/login` cannot be attempted at once and restoring a deleted branch never hits a cryptic namespace-conflict error.
