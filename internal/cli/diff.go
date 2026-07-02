@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/openencrypt/kit/internal/merge"
 	"github.com/openencrypt/kit/internal/objects"
 	"github.com/openencrypt/kit/internal/repo"
 	"github.com/openencrypt/kit/internal/textdiff"
@@ -109,14 +109,14 @@ func writeFileDiff(env *Env, store *objects.Store, root string, c change, commit
 
 	// A NUL byte on either side means the content is not text; a line diff would
 	// be meaningless, so report the change without a body, as diff tools do.
-	if isBinary(oldContent) || isBinary(newContent) {
+	if merge.IsBinary(oldContent) || merge.IsBinary(newContent) {
 		fmt.Fprintf(env.Stdout, "Binary files %s and %s differ\n", oldName, newName)
 		return nil
 	}
 
 	fmt.Fprintf(env.Stdout, "--- %s\n", oldName)
 	fmt.Fprintf(env.Stdout, "+++ %s\n", newName)
-	for _, h := range textdiff.Unified(splitLines(oldContent), splitLines(newContent), diffContext) {
+	for _, h := range textdiff.Unified(merge.SplitLines(oldContent), merge.SplitLines(newContent), diffContext) {
 		writeHunk(env, h)
 	}
 	return nil
@@ -164,36 +164,6 @@ func devNullOr(prefix, path string, present bool) string {
 		return "/dev/null"
 	}
 	return prefix + path
-}
-
-// isBinary reports whether content should be treated as binary: the presence of
-// a NUL byte is the same cheap, reliable heuristic diff tools use.
-func isBinary(content []byte) bool {
-	return bytes.IndexByte(content, 0) >= 0
-}
-
-// splitLines breaks content into physical lines, each retaining its trailing
-// newline. A final line without a newline is kept verbatim (no newline), so the
-// tokens concatenate back to exactly content - which is what makes the diff agree
-// byte-for-byte with the blob id, and thus with kit status.
-func splitLines(content []byte) []string {
-	s := string(content)
-	if s == "" {
-		return nil
-	}
-	var lines []string
-	for {
-		i := strings.IndexByte(s, '\n')
-		if i < 0 {
-			lines = append(lines, s)
-			return lines
-		}
-		lines = append(lines, s[:i+1])
-		s = s[i+1:]
-		if s == "" {
-			return lines
-		}
-	}
 }
 
 // readBlob reads a stored object and asserts it is a blob, returning its content.

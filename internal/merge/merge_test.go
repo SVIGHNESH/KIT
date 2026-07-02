@@ -7,26 +7,10 @@ import (
 	"testing"
 )
 
-// lines tokenizes s into physical lines, each retaining its trailing newline -
-// the same tokenization kit diff feeds to the differ, so merged output
-// concatenates back to exact bytes. Mirrors cli.splitLines.
-func lines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	var out []string
-	for {
-		i := strings.IndexByte(s, '\n')
-		if i < 0 {
-			return append(out, s)
-		}
-		out = append(out, s[:i+1])
-		s = s[i+1:]
-		if s == "" {
-			return out
-		}
-	}
-}
+// lines tokenizes s into physical lines, each retaining its trailing newline,
+// via the package's own SplitLines - the single tokenization kit diff and the
+// tree-level merge also use - so merged output concatenates back to exact bytes.
+func lines(s string) []string { return SplitLines([]byte(s)) }
 
 // text joins physical lines back into a single string.
 func text(ls []string) string { return strings.Join(ls, "") }

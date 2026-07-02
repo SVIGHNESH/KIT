@@ -117,8 +117,10 @@ to the other's commit and your working tree follows, refusing a dirty tree just 
 nothing. When both branches have committed since their common ancestor they have
 genuinely diverged, and kit refuses rather than guess - the three-way merge that
 resolves that case is being built underneath (the diff3 content-merge engine and
-git-style conflict markers already land in `internal/merge`; the tree merge and
-merge-commit porcelain are next). Unlike `kit switch`, a fast-forward
+git-style conflict markers in `internal/merge`, and now the tree-level merge in
+`worktree.MergeManifests` that reconciles both branches' whole file trees against
+their common ancestor; the merge-commit porcelain that drives them is next).
+Unlike `kit switch`, a fast-forward
 moves your branch's tip, so it is journaled: `kit undo` reverses the merge by
 moving the pointer back without touching your working tree, exactly the way it
 undoes a commit.
