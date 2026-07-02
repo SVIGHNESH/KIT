@@ -7,11 +7,11 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 1. **No confusing staging area.** kit has a two-state model: your working tree and your history. There is no index to forget about or get out of sync.
 2. **A consistent, discoverable command surface.** One command does one job, names are predictable, and `kit help` shows you everything.
-3. **Safe, first-class undo.** Every history-changing operation is journaled, and `kit undo` reverses the last one without silently losing work.
+3. **Safe, first-class undo and redo.** Every history-changing operation is journaled, and `kit undo` / `kit redo` walk that log back and forth without silently losing work.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo` with a `kit journal` browser, `kit branch` (list/create/journaled delete), and `kit switch` (move between branches) are in place; merge is next on the roadmap.
+> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`/`kit redo` pair with a `kit journal` browser, `kit branch` (list/create/journaled delete), and `kit switch` (move between branches) are in place; merge is next on the roadmap.
 
 ## Build
 
@@ -37,6 +37,7 @@ kit status                     # one list of what changed since the last commit
 kit commit -m "second commit"
 kit undo                       # take it back - moves main to the previous commit
                                # your note.txt is left exactly as it is
+kit redo                       # changed your mind again - re-applies that commit
 
 kit branch feature            # create a branch at the current commit (no switch)
 kit switch feature            # move onto it; the working tree follows HEAD
@@ -69,9 +70,16 @@ cannot lose work the way `git reset --hard` can. If the branch has moved on sinc
 that operation, undo refuses rather than discard the newer state. A second
 `kit undo` reverses the commit before that one.
 
+`kit redo` is the other half of that pair: it re-applies the operation the most
+recent undo reversed, unwinding the undo stack last-in-first-out. Like undo it
+only moves a branch pointer and never touches your working tree. Once you make a
+new commit after undoing, that commit takes the slot redo would have re-applied
+into, so redo steps aside rather than clobber it - the undo/redo pair is for
+changing your mind, and a real commit always wins.
+
 `kit journal` shows that operation log, newest first - kit's honest, readable
 answer to git's obscure reflog. It lists every history-changing operation
-(commits, deletions, and the undos themselves), marks the entry a fresh `kit undo`
+(commits, deletions, and the undos and redos themselves), marks the entry a fresh `kit undo`
 would reverse next, and labels entries that have already been undone. The marker
 is driven by the very function `kit undo` consults, so the journal can never point
 at a different operation than undo would actually perform. Nothing is hidden:
@@ -110,6 +118,7 @@ silently discarding work.
 | `kit switch <branch>` | Move to another branch, updating the working tree |
 | `kit journal` | Show the operation log and what `kit undo` will reverse next |
 | `kit undo` | Safely reverse the most recent history-changing operation |
+| `kit redo` | Re-apply the most recently undone operation |
 | `kit help` | List all commands |
 | `kit version` | Print the kit version |
 

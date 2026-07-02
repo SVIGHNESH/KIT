@@ -24,6 +24,7 @@ import (
 const (
 	OpCommit       = "commit"
 	OpUndo         = "undo"
+	OpRedo         = "redo"
 	OpBranchDelete = "branch-delete"
 )
 
@@ -44,7 +45,8 @@ type Entry struct {
 	Time    time.Time `json:"time"`
 	Summary string    `json:"summary"` // human-readable one-line description
 	Changes []Change  `json:"changes"`
-	Undoes  int       `json:"undoes,omitempty"` // seq reversed, when Op == OpUndo
+	Undoes  int       `json:"undoes,omitempty"` // forward seq reversed, when Op == OpUndo
+	Redoes  int       `json:"redoes,omitempty"` // forward seq re-applied, when Op == OpRedo
 }
 
 // Read returns the journal entries in the order they were recorded. A missing
@@ -114,36 +116,82 @@ func Append(path string, e Entry) (Entry, error) {
 	return e, nil
 }
 
-// Undone returns the set of sequence numbers that have been reversed by an undo.
-// An undo entry names the sequence it reversed in Undoes, so a seq is undone
-// exactly when some OpUndo entry points at it. This is the single source of truth
-// both Target (which never re-targets an undone op) and kit journal (which marks
-// undone entries) read, so the two can never disagree about what has been undone.
+// Undone returns the set of forward-operation sequence numbers whose effect is
+// currently reversed: undone by a kit undo and not since re-applied by a kit redo.
+//
+// An undo names the forward seq it reversed in Undoes; a redo names the forward
+// seq it re-applied in Redoes. Processing the log in recorded order, an undo adds
+// its seq and a later redo removes it again, so a seq that has been undone and
+// then redone (any number of times) reflects only its net state. Because undo
+// only ever targets forward operations, the set contains forward seqs alone.
+//
+// This is the single source of truth that Target (which never re-targets an
+// undone op), RedoTarget (which re-applies a still-undone op), and kit journal
+// (which marks undone entries) all read, so they can never disagree.
 func Undone(entries []Entry) map[int]bool {
 	undone := make(map[int]bool)
 	for _, e := range entries {
-		if e.Op == OpUndo {
+		switch e.Op {
+		case OpUndo:
 			undone[e.Undoes] = true
+		case OpRedo:
+			delete(undone, e.Redoes)
 		}
 	}
 	return undone
 }
 
 // Target returns the operation a fresh kit undo would reverse: the most recent
-// forward operation that has not already been undone. It returns ok false when
-// there is nothing left to undo.
+// forward operation whose effect is still in place (not currently undone). It
+// returns ok false when there is nothing left to undo.
 //
-// A second consecutive undo therefore reverses the previous commit (undo walks
-// backward through history), not the undo itself: undo records are never
-// targets. Reversing an undo (redo) is deliberately out of scope for now.
+// Reversals - both undos and redos - are never themselves undo targets. A second
+// consecutive undo therefore reverses the previous commit (undo walks backward
+// through history) rather than the undo itself. After a redo re-applies a forward
+// operation, that operation is live again and becomes the target once more, so an
+// undo following a redo simply re-undoes it through this same path.
 func Target(entries []Entry) (Entry, bool) {
 	undone := Undone(entries)
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
-		if e.Op == OpUndo || undone[e.Seq] {
+		if e.Op == OpUndo || e.Op == OpRedo || undone[e.Seq] {
 			continue
 		}
 		return e, true
+	}
+	return Entry{}, false
+}
+
+// RedoTarget returns the forward operation a fresh kit redo would re-apply: the
+// one reversed by the most recent undo that is still in effect. It returns ok
+// false when there is nothing to redo (no undo is currently in effect).
+//
+// Redoing therefore unwinds the undo stack last-in-first-out: after undoing two
+// commits, the first redo re-applies the more recently undone one. The forward
+// Entry is returned (found by its sequence number) so redo can re-apply its
+// recorded Old->New ref changes.
+func RedoTarget(entries []Entry) (Entry, bool) {
+	undone := Undone(entries)
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if e.Op != OpUndo || !undone[e.Undoes] {
+			continue
+		}
+		if forward, ok := findBySeq(entries, e.Undoes); ok {
+			return forward, true
+		}
+	}
+	return Entry{}, false
+}
+
+// findBySeq returns the entry with the given sequence number. Sequence numbers
+// are gap-free today, but a linear find survives any future change to how they
+// are assigned, where indexing entries[seq-1] would silently corrupt.
+func findBySeq(entries []Entry, seq int) (Entry, bool) {
+	for _, e := range entries {
+		if e.Seq == seq {
+			return e, true
+		}
 	}
 	return Entry{}, false
 }

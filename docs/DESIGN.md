@@ -156,7 +156,7 @@ Recovering from a mistake is the third pain point kit sets out to fix, and it is
 
 Every history-changing operation appends a record to an **operation journal** at `.kit/journal`.
 The journal is an append-only JSONL file - one record per line - and it is ordinary mutable metadata, not a content-addressed object, so it does not owe anything to the object store's text aesthetic.
-Each record carries a monotonic sequence number, an `op` discriminator (`commit`, `undo`, `branch-delete`), a timestamp, a one-line human summary, and the list of reference transitions it made.
+Each record carries a monotonic sequence number, an `op` discriminator (`commit`, `undo`, `redo`, `branch-delete`), a timestamp, a one-line human summary, and the list of reference transitions it made.
 A transition names a ref and its old and new value; an empty old value means the ref did not exist (an unborn branch) and an empty new value means the ref was removed.
 `op` is the extensibility hook: a future history-changing command adds a new value here rather than a new field, and the repository's existing format version covers the record shape.
 
@@ -169,15 +169,28 @@ Before it reverses anything, undo checks that every ref it is about to move stil
 If a ref has moved since - a newer commit, a manual edit - reversing to the old value would silently discard that newer work, so undo refuses and explains instead.
 
 Undo is itself recorded as a journal record that references the operation it reversed, so a second consecutive `kit undo` reverses the *previous* commit rather than redoing the first undo: undo walks backward through history.
-Reversing an undo (redo) is a deliberate non-goal for now; the journal format records enough to add it later without a migration.
 
 The ordering is chosen so the journal never lies: `kit commit` advances the branch ref first and appends the journal record second.
 Because the commit is already valid once the ref has moved, a failed journal write is reported as a warning rather than failing the commit - the only cost is that that one commit is invisible to `kit undo`.
 
+#### Redoing an undo
+
+`kit redo` completes the pair: it re-applies the forward operation reversed by the most recent undo, and like undo it only moves references and never touches the working tree, so it cannot lose work either.
+Redo unwinds the undo stack last-in-first-out - after undoing two commits, the first redo re-applies the more recently undone one - and refuses (as undo does) if a ref has moved off the value the undo left it at.
+
+The single non-obvious decision is how redo composes with the backward-walk `Target` without a second bookkeeping model.
+The `journal.Undone` set is now *net*: an undo adds the forward seq it reversed, and a later redo removes it again, so a seq undone and then redone counts as live once more.
+A redo therefore does not need to be a distinct undo target - it simply makes its forward operation live again, and that operation becomes the next `kit undo` target through the ordinary walk.
+This is why `undo -> redo -> undo` re-undoes the operation, while `undo -> redo -> commit -> undo` reverses the *new* commit instead: undo always re-targets the most recent live forward operation, never a rigid one-shot redo.
+`RedoTarget` picks the operation to re-apply as the one reversed by the most recent undo still in effect (the most recently undone), giving the last-in-first-out order for free.
+
+One known rough edge, left as is because it is safe and honest: if you commit *after* an undo, that commit occupies the slot redo would re-apply into, so `kit redo` refuses with "the ref has moved" rather than a dedicated "nothing to redo (a commit intervened)" message.
+Refusing protects the intervening commit; a friendlier message is a future refinement, not a correctness gap.
+
 #### Browsing the journal
 
 `kit journal` prints the operation log newest first - kit's honest, readable answer to git's obscure `reflog`.
-It shows *every* record, including the undos themselves, because the journal is a literal append-only history and hiding entries is exactly what makes the reflog hard to trust.
+It shows *every* record, including the undos and redos themselves, because the journal is a literal append-only history and hiding entries is exactly what makes the reflog hard to trust.
 Each line carries the sequence number, timestamp, and human summary; the entry a fresh `kit undo` would reverse is marked, and entries that have already been undone are labelled.
 
 The load-bearing property is that the "next undo" marker and the "undone" labels are computed by the *same* functions `kit undo` consults - `journal.Target` and the `journal.Undone` set it is built on - not by a parallel walk in the command.
@@ -232,6 +245,7 @@ Implemented:
 - `kit switch`: moves onto an existing branch, the second of those commands. It materializes the branch's snapshot into the working tree via `worktree.Checkout` (write differing files, delete removed ones, prune emptied directories) and points `HEAD` at the branch with `repo.SetHeadBranch`. It refuses when the working tree has uncommitted changes - kit's `undo`-style safety property applied to files - leaving the working tree and `HEAD` untouched, and it is not journaled (see *Switching branches* above).
 - `kit branch -d`: deletes a branch, journaled so `kit undo` restores it at exactly the commit it held - kit's answer to git's lossy `-d`/`-D` split and reflog recovery. It refuses to delete the current branch, and, uniquely among journaled operations, writes its journal entry *before* removing the ref and aborts if that write fails, because the branch's recoverability lives entirely in that entry (see *Deleting a branch, safely* above).
 - `kit journal`: a read-only browser for the operation log, newest first - kit's honest answer to git's `reflog`. It shows every recorded operation (including undos), marks the entry a fresh `kit undo` would reverse, and labels already-undone entries. The marker and labels are driven by the same `journal.Target`/`journal.Undone` functions undo consults, so the view can never disagree with what undo does (see *Browsing the journal* above).
+- `kit redo`: re-applies the forward operation the most recent undo reversed, completing the undo/redo pair - moving a branch pointer without touching the working tree, and refusing when a ref has moved. It needs no separate bookkeeping model: `journal.Undone` became *net* (an undo adds a seq, a redo removes it), so a redone operation is simply live again and re-targeted by the ordinary `kit undo` walk (see *Redoing an undo* above).
 
 ### Diff is byte-consistent with status by construction
 
@@ -244,6 +258,5 @@ Next, in dependency order:
 
 1. `kit merge` (joining two branches, which the multi-parent commit format already anticipates).
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
-3. `kit redo` (reversing an undo), building on the `kit journal` browser that now makes the undo/redo state inspectable.
-4. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
-5. A directory/file-conflict guard at branch creation (matching git), so `feature` and `feature/login` cannot be attempted at once and restoring a deleted branch never hits a cryptic namespace-conflict error.
+3. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
+4. A directory/file-conflict guard at branch creation (matching git), so `feature` and `feature/login` cannot be attempted at once and restoring a deleted branch never hits a cryptic namespace-conflict error.

@@ -202,6 +202,43 @@ func TestJournalShowsBranchDelete(t *testing.T) {
 	}
 }
 
+// TestJournalReflectsRedo pins the intended display after commit -> undo -> redo:
+// the redo operation is shown, the re-applied commit is no longer labelled
+// (undone), and the next-undo marker lands back on that commit (undoing again
+// re-undoes it). Marking the older commit rather than the recent redo entry is
+// honest - undo re-targets the live forward op - and is asserted here so it never
+// reads as a bug.
+func TestJournalReflectsRedo(t *testing.T) {
+	wd := initRepo(t)
+	commitFile(t, wd, "file.txt", "one\n", "first")
+
+	run(t, wd, "undo")
+	run(t, wd, "redo")
+
+	env, out, errBuf := newEnv(wd)
+	if code := Dispatch(env, []string{"journal"}); code != 0 {
+		t.Fatalf("journal exit = %d, stderr = %q", code, errBuf.String())
+	}
+	got := out.String()
+
+	// The redo operation is shown honestly, like the undo before it.
+	if !strings.Contains(got, "redo commit") {
+		t.Errorf("journal does not show the redo operation:\n%s", got)
+	}
+	// The re-applied commit must NOT be labelled undone: it is live again.
+	for _, line := range strings.Split(got, "\n") {
+		if strings.Contains(line, `"first"`) && strings.Contains(line, "commit") &&
+			!strings.Contains(line, "undo") && !strings.Contains(line, "redo") &&
+			strings.Contains(line, "(undone)") {
+			t.Errorf("re-applied commit is still labelled (undone) after redo:\n%s", got)
+		}
+	}
+	// Undoing again re-undoes the commit, so it carries the next-undo marker.
+	if seq := markedSeq(t, got); seq != 1 {
+		t.Errorf("marked next-undo seq = %d, want 1 (the re-applied commit)", seq)
+	}
+}
+
 // TestJournalNoTargetWhenAllUndone verifies that when every operation has been
 // undone, entries are still listed but no line claims to be the next undo -
 // exercising the hasTarget == false branch, and matching that a fresh kit undo
