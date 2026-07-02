@@ -67,6 +67,7 @@ var registry = []*Command{
 	logCmd,
 	branchCmd,
 	switchCmd,
+	mergeCmd,
 	journalCmd,
 	undoCmd,
 	redoCmd,

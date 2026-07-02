@@ -134,6 +134,29 @@ The safety check compares the working tree against the *current* commit only, ne
 This errs toward refusing rather than toward silently overwriting - the correct direction - and the way forward is to commit (or undo further) first; comparing the working tree against the target as well is a future refinement.
 Switch is also the first command that makes `kit undo` visibly affect a branch you are not standing on: commit on `main`, `kit switch feature`, then `kit undo` rewinds `main` (the most recent journaled operation) while you stand on `feature`, working tree untouched - consistent with undo always reversing the most recent history-changing operation.
 
+### Merging branches
+
+`kit merge <branch>` joins another branch into the one you are on.
+A merge always merges *into* the current branch, so a detached `HEAD` - which has no branch to advance - is refused, consistent with `kit commit`.
+
+The commit graph decides what kind of merge is possible, and kit reads that graph through one primitive: `history.IsAncestor`, which reports whether one commit is reachable from another by following parent links.
+The walk follows *every* parent of every commit (not just the first) with a visited set, so it stays correct and terminating once merge commits give a commit more than one parent - the multi-parent commit format has always anticipated this.
+Three cases follow:
+
+- **Already up to date.** If the target is already contained in the current branch's history (`IsAncestor(target, HEAD)`), there is nothing to do.
+- **Fast-forward.** If the current commit is contained in the target's history (`IsAncestor(HEAD, target)`), the branches have not diverged: the current branch simply advances to the target's tip.
+- **Diverged.** Otherwise both branches have committed since their common ancestor, and joining them needs a real three-way merge, which is still on the roadmap. kit refuses with a clear message rather than doing anything surprising.
+
+A fast-forward does two things: it advances the current branch ref to the target's commit, and it materializes that commit's snapshot into the working tree.
+Because it writes the working tree, it carries the same safety rule as `kit switch`: it refuses when the working tree has uncommitted changes (there is no commit holding them, so overwriting would lose work), and every fallible read happens before the first byte is written.
+The working tree is materialized *before* the ref advances, so a fast-forward that fails partway leaves the branch at the old commit and `kit status` shows the mismatch honestly.
+
+The one genuinely new decision is that a fast-forward *is* journaled, where `kit switch` is not - and the distinction is precise, not incidental.
+`kit switch` moves no branch tip; it only repoints `HEAD` between two branches that both keep pointing where they did, and its sole durable effect (materializing the working tree) is something `kit undo` must never reverse, so there is nothing for the journal's ref machinery to record.
+A fast-forward, by contrast, advances the *current branch's tip* (`main`: A -> C) - a history change of exactly the same kind as a commit - so journaling it satisfies kit's rule that every history-changing operation is recorded, and keeps `kit journal` honest rather than leaving an invisible branch move the way git's reflog opacity would.
+Undo needs no new logic: its op-agnostic machinery reverses the recorded `{Ref: main, Old: A, New: C}` by moving the ref back to A without touching the working tree.
+The result mirrors undoing a commit exactly - `main` returns to A, the merged content stays in the working tree as uncommitted work, and nothing is lost - and `kit redo` re-applies the fast-forward the same way.
+
 ### Committing without an index
 
 `kit commit` is the porcelain that realizes the two-state model.
@@ -156,7 +179,7 @@ Recovering from a mistake is the third pain point kit sets out to fix, and it is
 
 Every history-changing operation appends a record to an **operation journal** at `.kit/journal`.
 The journal is an append-only JSONL file - one record per line - and it is ordinary mutable metadata, not a content-addressed object, so it does not owe anything to the object store's text aesthetic.
-Each record carries a monotonic sequence number, an `op` discriminator (`commit`, `undo`, `redo`, `branch-delete`), a timestamp, a one-line human summary, and the list of reference transitions it made.
+Each record carries a monotonic sequence number, an `op` discriminator (`commit`, `merge`, `undo`, `redo`, `branch-delete`), a timestamp, a one-line human summary, and the list of reference transitions it made.
 A transition names a ref and its old and new value; an empty old value means the ref did not exist (an unborn branch) and an empty new value means the ref was removed.
 `op` is the extensibility hook: a future history-changing command adds a new value here rather than a new field, and the repository's existing format version covers the record shape.
 
@@ -225,6 +248,7 @@ internal/objects/        content-addressable object store and object codecs
 internal/worktree/       snapshotting the working tree, and comparable manifests
 internal/sig/            the author/committer signature format (who and when)
 internal/journal/        the append-only operation journal kit undo reverses and kit journal browses
+internal/history/        commit-graph traversal (ancestry queries, e.g. fast-forward detection)
 docs/DESIGN.md           this document
 ```
 
@@ -246,6 +270,7 @@ Implemented:
 - `kit branch -d`: deletes a branch, journaled so `kit undo` restores it at exactly the commit it held - kit's answer to git's lossy `-d`/`-D` split and reflog recovery. It refuses to delete the current branch, and, uniquely among journaled operations, writes its journal entry *before* removing the ref and aborts if that write fails, because the branch's recoverability lives entirely in that entry (see *Deleting a branch, safely* above).
 - `kit journal`: a read-only browser for the operation log, newest first - kit's honest answer to git's `reflog`. It shows every recorded operation (including undos), marks the entry a fresh `kit undo` would reverse, and labels already-undone entries. The marker and labels are driven by the same `journal.Target`/`journal.Undone` functions undo consults, so the view can never disagree with what undo does (see *Browsing the journal* above).
 - `kit redo`: re-applies the forward operation the most recent undo reversed, completing the undo/redo pair - moving a branch pointer without touching the working tree, and refusing when a ref has moved. It needs no separate bookkeeping model: `journal.Undone` became *net* (an undo adds a seq, a redo removes it), so a redone operation is simply live again and re-targeted by the ordinary `kit undo` walk (see *Redoing an undo* above).
+- `kit merge` (fast-forward and up-to-date): joins another branch into the current one. It reads the commit graph through `history.IsAncestor` (a DAG-correct ancestry walk) to classify the merge: already-up-to-date is a no-op, a fast-forward advances the current branch and materializes its snapshot (refusing a dirty tree like `kit switch`), and a genuine divergence is refused because the three-way merge is still on the roadmap. Unlike `kit switch`, a fast-forward is journaled - it advances the current branch's tip, a history change of the same kind as a commit - so `kit undo` reverses it by moving the ref back without touching the working tree (see *Merging branches* above).
 
 ### Diff is byte-consistent with status by construction
 
@@ -256,7 +281,7 @@ The "no newline at end of file" marker is a rendering detail applied after the c
 
 Next, in dependency order:
 
-1. `kit merge` (joining two branches, which the multi-parent commit format already anticipates).
+1. The three-way case of `kit merge` (joining two *diverged* branches into a merge commit, which the multi-parent commit format already anticipates). Fast-forward and up-to-date merges are done; this adds the merge base (`history` already has the ancestry walk to build it on), a three-way tree merge, and conflict handling.
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
 3. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
 4. A directory/file-conflict guard at branch creation (matching git), so `feature` and `feature/login` cannot be attempted at once and restoring a deleted branch never hits a cryptic namespace-conflict error.

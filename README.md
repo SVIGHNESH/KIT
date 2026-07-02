@@ -11,7 +11,7 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`/`kit redo` pair with a `kit journal` browser, `kit branch` (list/create/journaled delete), and `kit switch` (move between branches) are in place; merge is next on the roadmap.
+> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`/`kit redo` pair with a `kit journal` browser, `kit branch` (list/create/journaled delete), `kit switch` (move between branches), and `kit merge` (fast-forward and up-to-date) are in place; the three-way merge of diverged branches is next on the roadmap.
 
 ## Build
 
@@ -41,7 +41,13 @@ kit redo                       # changed your mind again - re-applies that commi
 
 kit branch feature            # create a branch at the current commit (no switch)
 kit switch feature            # move onto it; the working tree follows HEAD
+echo "feature work" > feature.txt
+kit commit -m "work on feature"  # feature is now one commit ahead of main
 kit switch main               # ...and back; kit refuses if you have uncommitted work
+
+kit merge feature             # Fast-forward: main now matches feature
+kit undo                       # reverse the merge - main moves back, feature's work
+                               # stays in your tree as uncommitted changes, nothing lost
 
 kit branch -d feature         # delete a branch - no -d/-D split, no reflog needed
 kit undo                       # ...because deletion is undoable: feature is back
@@ -104,6 +110,17 @@ default: if you have uncommitted changes that switching would overwrite, kit
 refuses and leaves your working tree and `HEAD` exactly as they were, rather than
 silently discarding work.
 
+`kit merge <branch>` joins another branch into the one you are on. When the two
+have not diverged, the merge is a fast-forward: the current branch simply advances
+to the other's commit and your working tree follows, refusing a dirty tree just as
+`kit switch` does. If the target is already in your history, kit says so and does
+nothing. When both branches have committed since their common ancestor they have
+genuinely diverged, and kit refuses rather than guess - the three-way merge that
+resolves that case is next on the roadmap. Unlike `kit switch`, a fast-forward
+moves your branch's tip, so it is journaled: `kit undo` reverses the merge by
+moving the pointer back without touching your working tree, exactly the way it
+undoes a commit.
+
 ## Commands
 
 | Command | Description |
@@ -116,6 +133,7 @@ silently discarding work.
 | `kit branch [name]` | List branches, or create a new one |
 | `kit branch -d <name>` | Delete a branch (journaled, so `kit undo` restores it) |
 | `kit switch <branch>` | Move to another branch, updating the working tree |
+| `kit merge <branch>` | Merge another branch into the current one (fast-forward) |
 | `kit journal` | Show the operation log and what `kit undo` will reverse next |
 | `kit undo` | Safely reverse the most recent history-changing operation |
 | `kit redo` | Re-apply the most recently undone operation |

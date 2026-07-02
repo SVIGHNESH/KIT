@@ -23,6 +23,7 @@ import (
 // rather than a new field.
 const (
 	OpCommit       = "commit"
+	OpMerge        = "merge"
 	OpUndo         = "undo"
 	OpRedo         = "redo"
 	OpBranchDelete = "branch-delete"
