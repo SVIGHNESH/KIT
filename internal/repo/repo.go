@@ -54,6 +54,10 @@ func (l Layout) HeadFile() string { return filepath.Join(l.Meta, "HEAD") }
 // ConfigFile holds repository configuration.
 func (l Layout) ConfigFile() string { return filepath.Join(l.Meta, "config") }
 
+// JournalFile is the append-only log of history-changing operations that
+// kit undo reverses.
+func (l Layout) JournalFile() string { return filepath.Join(l.Meta, "journal") }
+
 // Init creates a new, empty repository rooted at dir and returns its layout.
 // It fails with ErrExists if dir already contains one.
 func Init(dir string) (Layout, error) {

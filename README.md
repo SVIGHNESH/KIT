@@ -11,7 +11,7 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The object store, an index-free `kit commit`, and `kit log` are in place; more history browsing (`status`, `diff`) and undo are on the roadmap.
+> Status: early. The object store, an index-free `kit commit`, `kit log`, and a journaled `kit undo` are in place; more history browsing (`status`, `diff`) and branching are on the roadmap.
 
 ## Build
 
@@ -31,12 +31,23 @@ export KIT_AUTHOR_EMAIL="ada@example.com"
 kit commit -m "first commit"   # [main (root-commit) 1a2b3c4d5e] first commit
 
 kit log                        # show the history, newest first
+
+echo "second thoughts" > note.txt
+kit commit -m "second commit"
+kit undo                       # take it back - moves main to the previous commit
+                               # your note.txt is left exactly as it is
 ```
 
 `kit commit` snapshots your working tree exactly as it is - there is no staging
 area to remember. Author identity comes from `KIT_AUTHOR_NAME` and
 `KIT_AUTHOR_EMAIL` until kit grows a configuration command. `kit log` then walks
 the history back from `HEAD`, newest commit first.
+
+`kit undo` reverses the most recent history-changing operation. Undoing a commit
+only moves a branch pointer back - it never touches your working tree, so it
+cannot lose work the way `git reset --hard` can. If the branch has moved on since
+that operation, undo refuses rather than discard the newer state. A second
+`kit undo` reverses the commit before that one.
 
 ## Commands
 
@@ -45,13 +56,14 @@ the history back from `HEAD`, newest commit first.
 | `kit init [dir]` | Create an empty kit repository |
 | `kit commit -m <message>` | Record the working tree as a new commit |
 | `kit log` | Show the commit history of the current branch |
+| `kit undo` | Safely reverse the most recent history-changing operation |
 | `kit help` | List all commands |
 | `kit version` | Print the kit version |
 
 ### Low-level (plumbing)
 
 These expose the object store directly.
-They exist to build and test the foundation; the everyday, friendly commands (`commit`, `log`, `undo`) are on the roadmap and will not require touching these.
+They exist to build and test the foundation; the everyday, friendly commands (`commit`, `log`, `undo`) do not require touching these.
 
 | Command | Description |
 | --- | --- |

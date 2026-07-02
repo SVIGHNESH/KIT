@@ -90,6 +90,30 @@ The current branch ref is then advanced to the new commit.
 
 Three cases are deliberately deferred: committing on a detached `HEAD`, selective commits (`kit commit <paths>`), and representing symlinks as a first-class object kind.
 
+### The operation journal and `kit undo`
+
+Recovering from a mistake is the third pain point kit sets out to fix, and it is fixed by making undo a first-class, discoverable operation instead of tribal knowledge spread across `reset --hard`, `reflog`, and `revert`.
+
+Every history-changing operation appends a record to an **operation journal** at `.kit/journal`.
+The journal is an append-only JSONL file - one record per line - and it is ordinary mutable metadata, not a content-addressed object, so it does not owe anything to the object store's text aesthetic.
+Each record carries a monotonic sequence number, an `op` discriminator (`commit`, `undo`), a timestamp, a one-line human summary, and the list of reference transitions it made.
+A transition names a ref and its old and new value; an empty old value means the ref did not exist (an unborn branch) and an empty new value means the ref was removed.
+`op` is the extensibility hook: a future history-changing command adds a new value here rather than a new field, and the repository's existing format version covers the record shape.
+
+`kit undo` reverses the most recent operation that has not already been undone.
+It restores each ref the operation changed to its prior value, deleting the ref when the operation had created it (so undoing the first commit on a branch returns that branch to its unborn state).
+Crucially, undo never touches the working tree.
+This is what makes it safe where git's `reset --hard` is dangerous: undoing a commit only moves a branch pointer, and your files are still exactly the snapshot the commit recorded, so undo cannot lose work.
+
+Before it reverses anything, undo checks that every ref it is about to move still holds the value the operation left.
+If a ref has moved since - a newer commit, a manual edit - reversing to the old value would silently discard that newer work, so undo refuses and explains instead.
+
+Undo is itself recorded as a journal record that references the operation it reversed, so a second consecutive `kit undo` reverses the *previous* commit rather than redoing the first undo: undo walks backward through history.
+Reversing an undo (redo) is a deliberate non-goal for now; the journal format records enough to add it later without a migration.
+
+The ordering is chosen so the journal never lies: `kit commit` advances the branch ref first and appends the journal record second.
+Because the commit is already valid once the ref has moved, a failed journal write is reported as a warning rather than failing the commit - the only cost is that that one commit is invisible to `kit undo`.
+
 ## Repository layout
 
 `kit init` creates a `.kit/` directory:
@@ -101,6 +125,7 @@ Three cases are deliberately deferred: committing on a detached `HEAD`, selectiv
     heads/            branch references
   HEAD                the checked-out branch, e.g. "ref: refs/heads/main"
   config              format version and repository settings
+  journal             append-only log of history-changing operations (kit undo)
 ```
 
 The default branch is `main`.
@@ -116,6 +141,7 @@ internal/repo/           repository layout, init, discovery, and references
 internal/objects/        content-addressable object store and object codecs
 internal/worktree/       snapshotting the working tree into blobs and trees
 internal/sig/            the author/committer signature format (who and when)
+internal/journal/        the append-only operation journal kit undo reverses
 docs/DESIGN.md           this document
 ```
 
@@ -129,10 +155,11 @@ Implemented:
 - The `tree` and `commit` object codecs and the reference primitives (read/update refs, resolve `HEAD`) - the data model a commit is built from.
 - `kit commit`: the index-free working-tree walk plus the porcelain that writes a commit and advances the current branch.
 - `kit log`: walks the first-parent chain from `HEAD`, newest first, printing each commit with its author and date. The author/committer line format lives in one place (`internal/sig`), so what a commit writes is exactly what the log parses back.
+- The operation journal (`internal/journal`) and `kit undo`: every commit records the ref move it made, and `kit undo` safely reverses the most recent operation - moving a branch pointer back without ever touching the working tree, and refusing when a ref has moved out from under the journaled op.
 
 Next, in dependency order:
 
 1. `kit status`, `kit diff` (reading the working tree and history back).
 2. Branching and switching as distinct commands; `kit merge`.
 3. Selective commits (`kit commit <paths>`), committing on a detached `HEAD`, and symlinks as a first-class object kind.
-4. The operation journal and `kit undo`.
+4. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.

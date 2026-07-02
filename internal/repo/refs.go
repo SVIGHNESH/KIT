@@ -98,6 +98,18 @@ func UpdateRef(l Layout, ref, id string) error {
 	return os.Rename(tmpName, dst)
 }
 
+// DeleteRef removes a reference, returning nil if it does not exist so that
+// deleting an unborn branch's (absent) ref is a harmless no-op. kit undo uses
+// it to reverse an operation that created a ref - undoing the first commit on a
+// branch returns that branch to its unborn state.
+func DeleteRef(l Layout, ref string) error {
+	err := os.Remove(l.refPath(ref))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // ResolveHead returns the commit id HEAD ultimately points at. It returns
 // ErrRefNotFound when HEAD is a symbolic ref to an unborn branch (no commits
 // yet), which is the state of a freshly initialized repository.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/openencrypt/kit/internal/journal"
 	"github.com/openencrypt/kit/internal/objects"
 	"github.com/openencrypt/kit/internal/repo"
 	"github.com/openencrypt/kit/internal/sig"
@@ -97,6 +98,23 @@ func runCommit(env *Env, args []string) error {
 
 	if err := repo.UpdateRef(l, head.Ref, id); err != nil {
 		return err
+	}
+
+	// Record the ref move so kit undo can safely reverse it. The old value is
+	// the parent (empty on an unborn branch). The ref has already advanced and
+	// the commit is valid, so a journal write failure must warn, not fail - the
+	// only cost is that this one commit will be invisible to kit undo.
+	old := ""
+	if len(parents) == 1 {
+		old = parents[0]
+	}
+	if _, jerr := journal.Append(l.JournalFile(), journal.Entry{
+		Op:      journal.OpCommit,
+		Time:    env.now(),
+		Summary: fmt.Sprintf("commit %s %q", id[:10], firstLine(message)),
+		Changes: []journal.Change{{Ref: head.Ref, Old: old, New: id}},
+	}); jerr != nil {
+		fmt.Fprintf(env.Stderr, "kit commit: warning: could not record this commit in the operation journal (kit undo will not see it): %v\n", jerr)
 	}
 
 	branch := strings.TrimPrefix(head.Ref, "refs/heads/")
