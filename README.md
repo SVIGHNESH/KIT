@@ -11,7 +11,7 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, and a journaled `kit undo` are in place; branching is on the roadmap.
+> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, a journaled `kit undo`, and `kit branch` (list/create) are in place; switching branches (`kit switch`) is next on the roadmap.
 
 ## Build
 
@@ -60,6 +60,15 @@ cannot lose work the way `git reset --hard` can. If the branch has moved on sinc
 that operation, undo refuses rather than discard the newer state. A second
 `kit undo` reverses the commit before that one.
 
+`kit branch` is two clearly separate jobs, not git's one overloaded `checkout`:
+with no argument it lists your branches (marking the one you are on, and showing
+even an unborn current branch that git would hide), and with a name it creates a
+new branch pointing at the current commit without switching to it. Moving between
+branches is a different command, `kit switch` (on the roadmap), because listing,
+creating, and moving between branches are unrelated jobs that should not share a
+verb. Branch names are validated so one can never escape the repository's
+metadata directory.
+
 ## Commands
 
 | Command | Description |
@@ -69,6 +78,7 @@ that operation, undo refuses rather than discard the newer state. A second
 | `kit diff` | Show the content of changes since the last commit |
 | `kit commit -m <message>` | Record the working tree as a new commit |
 | `kit log` | Show the commit history of the current branch |
+| `kit branch [name]` | List branches, or create a new one |
 | `kit undo` | Safely reverse the most recent history-changing operation |
 | `kit help` | List all commands |
 | `kit version` | Print the kit version |

@@ -24,6 +24,7 @@ In git, one verb does many unrelated things (`git checkout` switches branches, r
 
 **kit's answer:** one command does one job, with predictable names.
 Switching branches, restoring a file, and creating a branch are three different, clearly named commands.
+`kit branch` is the first of these: with no argument it lists branches, and with a name it *creates* a branch without switching to it - creating and moving are deliberately kept apart, so `kit switch` (still on the roadmap) will own the moving.
 `kit help` lists every command with a one-line summary; every command explains its own usage.
 
 ### 3. Undo is dangerous and hidden
@@ -73,6 +74,15 @@ A **ref** is a mutable pointer from a name to a commit id, stored as a small fil
 `HEAD` records the checked-out branch as a symbolic ref (`ref: refs/heads/main`) or, when detached, a raw commit id.
 A branch whose ref file does not exist yet is *unborn* - the normal state of a freshly initialized repository before its first commit - and is reported as a distinct, non-fatal condition rather than a generic error.
 Ref writes are atomic (write-to-temp then rename); unlike objects, refs are mutable and stay writable.
+
+### Branching
+
+`kit branch` lists branches (no argument) or creates one (a name), and never switches - moving between branches is `kit switch`'s job.
+Listing walks `refs/heads` recursively so a slash-containing name like `feature/login` is reported whole, marks the current branch with `*`, and - unlike git - shows even an unborn current branch (`* main (no commits yet)`) so a fresh repository never leaves you guessing which branch you are on.
+Creation points the new branch at the commit `HEAD` resolves to, refuses a name that already exists, and refuses outright on an unborn branch because there is no commit to point at.
+A branch name is validated *before any filesystem access*: the ref path is built by joining the name onto `.kit`, which would resolve `..` and absolute components to a location outside the repository, so the validator rejects `..`, empty components, leading and trailing slashes, control characters, and git's reserved ref characters.
+This is a security boundary, and a test drives the whole command with a traversal name (`../../../evil`) to prove nothing is written outside `refs/heads`.
+Creating a branch is deliberately *not* journaled: it loses no work, so there is nothing for `kit undo` to protect, and journaling it would push the destructive operations users actually reach undo for (a bad commit) down the undo stack behind a harmless bookmark. Branch *deletion*, which can lose a branch, is where journaling will earn its keep.
 
 ### Committing without an index
 
@@ -158,6 +168,7 @@ Implemented:
 - The operation journal (`internal/journal`) and `kit undo`: every commit records the ref move it made, and `kit undo` safely reverses the most recent operation - moving a branch pointer back without ever touching the working tree, and refusing when a ref has moved out from under the journaled op.
 - `kit status`: a single list of what differs between the working tree and the last commit (`new`, `modified`, `deleted`), not git's staged/unstaged/untracked split. It is built on two comparable *manifests* - a flat `path -> {mode, id}` view. `worktree.Scan` produces one from the working tree (read-only: it computes ids without writing), and `worktree.TreeManifest` produces one from a committed tree. `Scan` is the read-only twin of `Snapshot` and shares its skip rules, and a pinned invariant test asserts `Scan` and `Snapshot` agree - so status can never claim a file that a commit would not capture, or vice versa.
 - `kit diff`: the content of each change status reports, rendered as a unified diff. It reuses the very same `committedManifest`/`diffManifests` comparison status does, so the two commands can never disagree about which files changed (a first-class test asserts the set of paths `diff` prints a section for equals status's change set). The line differ lives in its own package, `internal/textdiff`, implementing Myers' O(ND) algorithm; its correctness is guarded not by a pinned output (which would be circular for a diff algorithm) but by a property test asserting the edit script reconstructs both inputs, over thousands of generated pairs. Added and deleted files diff against `/dev/null`, a mode-only change prints only its mode lines, and a binary file (detected by a NUL byte) is reported without a body.
+- `kit branch`: lists branches or creates one (never switches), the first of the distinct branch/switch/restore commands that replace git's overloaded `checkout`. `internal/repo` owns the ref-facing primitives - `ListBranches` (a recursive, dot-file-skipping walk of `refs/heads`), `ValidBranchName` (the traversal-proof validator), and `BranchRef` - and the porcelain adds the friendlier behavior: showing an unborn current branch git would hide, and refusing to create a branch before the first commit. Branch creation is intentionally left out of the operation journal (see *Branching* above).
 
 ### Diff is byte-consistent with status by construction
 
@@ -168,7 +179,7 @@ The "no newline at end of file" marker is a rendering detail applied after the c
 
 Next, in dependency order:
 
-1. Branching and switching as distinct commands; `kit merge`.
+1. `kit switch` (move `HEAD` to a branch, materializing its tree into the working tree and refusing to lose uncommitted work), `kit branch -d` (journaled deletion, so `kit undo` can bring a lost branch back), and `kit merge`.
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
 3. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.
 4. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
