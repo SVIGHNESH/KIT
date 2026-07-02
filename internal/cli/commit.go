@@ -7,6 +7,7 @@ import (
 
 	"github.com/openencrypt/kit/internal/objects"
 	"github.com/openencrypt/kit/internal/repo"
+	"github.com/openencrypt/kit/internal/sig"
 	"github.com/openencrypt/kit/internal/worktree"
 )
 
@@ -122,15 +123,15 @@ func parseCommitArgs(args []string) (string, error) {
 
 // signature builds the author/committer line from the injected environment and
 // clock. Identity is sourced from KIT_AUTHOR_NAME and KIT_AUTHOR_EMAIL until kit
-// grows a configuration command.
+// grows a configuration command. The canonical line format is owned by the sig
+// package, so kit log parses back exactly what is written here.
 func signature(env *Env) (string, error) {
 	name := strings.TrimSpace(env.getenv("KIT_AUTHOR_NAME"))
 	email := strings.TrimSpace(env.getenv("KIT_AUTHOR_EMAIL"))
 	if name == "" || email == "" {
 		return "", errors.New("set KIT_AUTHOR_NAME and KIT_AUTHOR_EMAIL to record who is committing")
 	}
-	t := env.now()
-	return fmt.Sprintf("%s <%s> %d %s", name, email, t.Unix(), t.Format("-0700")), nil
+	return sig.Signature{Name: name, Email: email, When: env.now()}.Format(), nil
 }
 
 // readCommit reads and decodes a commit object by id.

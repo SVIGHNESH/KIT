@@ -115,6 +115,7 @@ internal/cli/            command registry, dispatch, and each command
 internal/repo/           repository layout, init, discovery, and references
 internal/objects/        content-addressable object store and object codecs
 internal/worktree/       snapshotting the working tree into blobs and trees
+internal/sig/            the author/committer signature format (who and when)
 docs/DESIGN.md           this document
 ```
 
@@ -127,10 +128,11 @@ Implemented:
 - `init`, `hash-object`, `cat-object` (the object store made real).
 - The `tree` and `commit` object codecs and the reference primitives (read/update refs, resolve `HEAD`) - the data model a commit is built from.
 - `kit commit`: the index-free working-tree walk plus the porcelain that writes a commit and advances the current branch.
+- `kit log`: walks the first-parent chain from `HEAD`, newest first, printing each commit with its author and date. The author/committer line format lives in one place (`internal/sig`), so what a commit writes is exactly what the log parses back.
 
 Next, in dependency order:
 
-1. `kit log`, `kit status`, `kit diff` (reading history back).
+1. `kit status`, `kit diff` (reading the working tree and history back).
 2. Branching and switching as distinct commands; `kit merge`.
 3. Selective commits (`kit commit <paths>`), committing on a detached `HEAD`, and symlinks as a first-class object kind.
 4. The operation journal and `kit undo`.
