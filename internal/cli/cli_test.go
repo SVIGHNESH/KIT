@@ -96,7 +96,7 @@ func TestHelpListsCommands(t *testing.T) {
 	if code := Dispatch(env, nil); code != 0 {
 		t.Fatalf("exit = %d", code)
 	}
-	for _, name := range []string{"init", "hash-object", "cat-object"} {
+	for _, name := range []string{"init", "commit", "hash-object", "cat-object"} {
 		if !strings.Contains(out.String(), name) {
 			t.Errorf("help missing command %q; output = %q", name, out.String())
 		}

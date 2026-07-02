@@ -11,7 +11,7 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The content-addressable object store is in place; commits, history, and undo are on the roadmap.
+> Status: early. The object store and an index-free `kit commit` are in place; history browsing (`log`, `status`, `diff`) and undo are on the roadmap.
 
 ## Build
 
@@ -25,15 +25,22 @@ go build -o kit .
 mkdir demo && cd demo
 kit init                       # Initialized empty kit repository in .../demo/.kit
 echo "hello, kit" > note.txt
-kit hash-object note.txt       # prints the object id (a SHA-256 hash)
-kit cat-object <id>            # prints "hello, kit" back
+
+export KIT_AUTHOR_NAME="Ada Lovelace"
+export KIT_AUTHOR_EMAIL="ada@example.com"
+kit commit -m "first commit"   # [main (root-commit) 1a2b3c4d5e] first commit
 ```
+
+`kit commit` snapshots your working tree exactly as it is - there is no staging
+area to remember. Author identity comes from `KIT_AUTHOR_NAME` and
+`KIT_AUTHOR_EMAIL` until kit grows a configuration command.
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
 | `kit init [dir]` | Create an empty kit repository |
+| `kit commit -m <message>` | Record the working tree as a new commit |
 | `kit help` | List all commands |
 | `kit version` | Print the kit version |
 

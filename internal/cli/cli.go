@@ -11,17 +11,43 @@ import (
 	"io"
 	"os"
 	"text/tabwriter"
+	"time"
 )
 
 // Version is the kit release identifier.
 const Version = "0.1.0"
 
 // Env carries the ambient process state a command needs. Injecting it (rather
-// than reaching for os.Stdout / os.Getwd directly) makes commands testable.
+// than reaching for os.Stdout / os.Getwd / time.Now directly) makes commands
+// deterministic and testable.
 type Env struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Wd     string // working directory commands resolve relative paths against
+
+	// Now and Getenv are the clock and environment a command reads. They are
+	// injected so a commit's timestamp and author are reproducible under test.
+	// Both may be left nil; the accessors below fall back to the real process
+	// clock and environment, so no construction site is obligated to set them.
+	Now    func() time.Time
+	Getenv func(string) string
+}
+
+// now returns the current time, defaulting to the real clock when unset.
+func (e *Env) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}
+
+// getenv reads an environment variable, defaulting to the real environment
+// when unset.
+func (e *Env) getenv(key string) string {
+	if e.Getenv != nil {
+		return e.Getenv(key)
+	}
+	return os.Getenv(key)
 }
 
 // Command is a single kit subcommand.
@@ -35,6 +61,7 @@ type Command struct {
 // registry lists every available command in display order.
 var registry = []*Command{
 	initCmd,
+	commitCmd,
 	hashObjectCmd,
 	catObjectCmd,
 }
@@ -46,7 +73,7 @@ func Main(args []string) int {
 		fmt.Fprintln(os.Stderr, "kit:", err)
 		return 1
 	}
-	env := &Env{Stdout: os.Stdout, Stderr: os.Stderr, Wd: wd}
+	env := &Env{Stdout: os.Stdout, Stderr: os.Stderr, Wd: wd, Now: time.Now, Getenv: os.Getenv}
 	return Dispatch(env, args)
 }
 

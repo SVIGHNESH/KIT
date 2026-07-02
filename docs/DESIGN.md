@@ -74,6 +74,22 @@ A **ref** is a mutable pointer from a name to a commit id, stored as a small fil
 A branch whose ref file does not exist yet is *unborn* - the normal state of a freshly initialized repository before its first commit - and is reported as a distinct, non-fatal condition rather than a generic error.
 Ref writes are atomic (write-to-temp then rename); unlike objects, refs are mutable and stay writable.
 
+### Committing without an index
+
+`kit commit` is the porcelain that realizes the two-state model.
+It walks the working tree from the repository root, writing a blob for every file and a tree for every non-empty directory, bottom-up, and returns the id of the root tree - there is no staging area to keep in sync.
+The `.kit` metadata directory is never included, and empty directories (including directories that hold only empty directories) are not tracked, matching the familiar rule.
+Files are read through their own directory entry rather than by dereferencing, so a symlink is classified as a link and reported as skipped rather than silently followed.
+Anything the tree format cannot hold - symlinks, other non-regular files, and names a tree line cannot express (a name containing a newline) - is surfaced to the user as skipped rather than dropped in silence or aborting the whole commit.
+A file's execute bit chooses between the `100644` and `100755` modes.
+
+The commit records the resulting tree, the parent taken from the current branch (zero parents for the first commit on an unborn branch), and an author/committer signature.
+Identity is read from `KIT_AUTHOR_NAME` and `KIT_AUTHOR_EMAIL`, and the timestamp from an injected clock, so a commit is reproducible under test; neither is invented and no configuration command is assumed yet.
+A commit whose snapshot is identical to its parent's tree is refused rather than recorded as an empty commit.
+The current branch ref is then advanced to the new commit.
+
+Three cases are deliberately deferred: committing on a detached `HEAD`, selective commits (`kit commit <paths>`), and representing symlinks as a first-class object kind.
+
 ## Repository layout
 
 `kit init` creates a `.kit/` directory:
@@ -96,8 +112,9 @@ kit is written in Go and ships as a single static binary.
 ```
 main.go                  thin entry point
 internal/cli/            command registry, dispatch, and each command
-internal/repo/           repository layout, init, and discovery
-internal/objects/        content-addressable object store
+internal/repo/           repository layout, init, discovery, and references
+internal/objects/        content-addressable object store and object codecs
+internal/worktree/       snapshotting the working tree into blobs and trees
 docs/DESIGN.md           this document
 ```
 
@@ -109,10 +126,11 @@ Implemented:
 
 - `init`, `hash-object`, `cat-object` (the object store made real).
 - The `tree` and `commit` object codecs and the reference primitives (read/update refs, resolve `HEAD`) - the data model a commit is built from.
+- `kit commit`: the index-free working-tree walk plus the porcelain that writes a commit and advances the current branch.
 
 Next, in dependency order:
 
-1. `kit commit`: walk the working tree (excluding `.kit`), build blobs and trees bottom-up, write a commit, and advance the current branch - no index.
-2. `kit log`, `kit status`, `kit diff`.
-3. Branching and switching as distinct commands; `kit merge`.
+1. `kit log`, `kit status`, `kit diff` (reading history back).
+2. Branching and switching as distinct commands; `kit merge`.
+3. Selective commits (`kit commit <paths>`), committing on a detached `HEAD`, and symlinks as a first-class object kind.
 4. The operation journal and `kit undo`.
