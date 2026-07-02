@@ -139,7 +139,7 @@ main.go                  thin entry point
 internal/cli/            command registry, dispatch, and each command
 internal/repo/           repository layout, init, discovery, and references
 internal/objects/        content-addressable object store and object codecs
-internal/worktree/       snapshotting the working tree into blobs and trees
+internal/worktree/       snapshotting the working tree, and comparable manifests
 internal/sig/            the author/committer signature format (who and when)
 internal/journal/        the append-only operation journal kit undo reverses
 docs/DESIGN.md           this document
@@ -156,10 +156,11 @@ Implemented:
 - `kit commit`: the index-free working-tree walk plus the porcelain that writes a commit and advances the current branch.
 - `kit log`: walks the first-parent chain from `HEAD`, newest first, printing each commit with its author and date. The author/committer line format lives in one place (`internal/sig`), so what a commit writes is exactly what the log parses back.
 - The operation journal (`internal/journal`) and `kit undo`: every commit records the ref move it made, and `kit undo` safely reverses the most recent operation - moving a branch pointer back without ever touching the working tree, and refusing when a ref has moved out from under the journaled op.
+- `kit status`: a single list of what differs between the working tree and the last commit (`new`, `modified`, `deleted`), not git's staged/unstaged/untracked split. It is built on two comparable *manifests* - a flat `path -> {mode, id}` view. `worktree.Scan` produces one from the working tree (read-only: it computes ids without writing), and `worktree.TreeManifest` produces one from a committed tree. `Scan` is the read-only twin of `Snapshot` and shares its skip rules, and a pinned invariant test asserts `Scan` and `Snapshot` agree - so status can never claim a file that a commit would not capture, or vice versa.
 
 Next, in dependency order:
 
-1. `kit status`, `kit diff` (reading the working tree and history back).
+1. `kit diff` (the content of each change, reusing the same manifests).
 2. Branching and switching as distinct commands; `kit merge`.
 3. Selective commits (`kit commit <paths>`), committing on a detached `HEAD`, and symlinks as a first-class object kind.
 4. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.

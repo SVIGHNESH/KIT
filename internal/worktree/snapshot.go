@@ -1,13 +1,21 @@
-// Package worktree turns a working directory on disk into kit objects.
+// Package worktree turns a working directory on disk into kit objects, and back
+// into a comparable view of what a commit would (or did) capture.
 //
 // Snapshot is the heart of kit's index-free model: instead of a staging area
 // that must be kept in sync with reality, a commit is simply a snapshot of the
 // working tree exactly as it is at the moment you run the command. The walk
 // writes a blob for every file and a tree for every directory, bottom-up, and
 // returns the id of the root tree.
+//
+// Scan is Snapshot's read-only twin: it produces a flat Manifest of the working
+// tree (path -> content id) without writing anything, applying the identical
+// skip rules so a file Scan reports is exactly a file a commit would record.
+// TreeManifest flattens a committed tree into the same Manifest form, so kit
+// status and kit diff compare the working tree against history as like-for-like.
 package worktree
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,7 +62,7 @@ func snapshotDir(store *objects.Store, root, dir string, skipped *[]string) (str
 		// break the line framing) is reported as skipped rather than aborting
 		// the whole snapshot. This mirrors exactly what EncodeTree rejects, so
 		// the walk never hands the codec a name it will refuse.
-		if strings.ContainsAny(name, "\n/") {
+		if unrepresentableName(name) {
 			*skipped = append(*skipped, relOrFull(root, full))
 			continue
 		}
@@ -101,13 +109,35 @@ func snapshotDir(store *objects.Store, root, dir string, skipped *[]string) (str
 	return store.Write(objects.KindTree, encoded)
 }
 
-// relOrFull renders a path relative to root for user-facing reporting, falling
-// back to the absolute path if it cannot be made relative.
+// relOrFull renders a path relative to root, in canonical forward-slash form,
+// for user-facing reporting and as a Manifest key. It falls back to the absolute
+// path if the path cannot be made relative.
 func relOrFull(root, full string) string {
 	if rel, err := filepath.Rel(root, full); err == nil {
-		return rel
+		return filepath.ToSlash(rel)
 	}
-	return full
+	return filepath.ToSlash(full)
+}
+
+// unrepresentableName reports whether a directory entry's name cannot be held in
+// a tree object (it contains a newline or a slash). Snapshot and Scan share this
+// predicate so the read-only scan skips exactly what a commit would skip.
+func unrepresentableName(name string) bool {
+	return strings.ContainsAny(name, "\n/")
+}
+
+// fileMode returns the tree mode for a regular file: executable when any execute
+// bit is set, a plain file otherwise. Shared by Snapshot and Scan so both agree
+// on a file's mode.
+func fileMode(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm()&0o111 != 0 {
+		return objects.ModeExec, nil
+	}
+	return objects.ModeFile, nil
 }
 
 // snapshotFile stores a regular file as a blob and returns its tree entry,
@@ -122,13 +152,121 @@ func snapshotFile(store *objects.Store, path, name string) (objects.TreeEntry, e
 		return objects.TreeEntry{}, err
 	}
 
-	info, err := os.Lstat(path)
+	mode, err := fileMode(path)
 	if err != nil {
 		return objects.TreeEntry{}, err
 	}
-	mode := objects.ModeFile
-	if info.Mode().Perm()&0o111 != 0 {
-		mode = objects.ModeExec
-	}
 	return objects.TreeEntry{Mode: mode, Kind: objects.KindBlob, ID: id, Name: name}, nil
+}
+
+// Entry is one file in a Manifest: its mode and the id of its content. Trees
+// (directories) are not Manifest entries - a Manifest is flat.
+type Entry struct {
+	Mode string // ModeFile or ModeExec
+	ID   string // blob id of the file's content
+}
+
+// Manifest is a flat view of a set of files, keyed by path relative to the root
+// in forward-slash form. Both a working tree (via Scan) and a committed tree
+// (via TreeManifest) reduce to a Manifest, so kit status and kit diff can
+// compare the two as like against like.
+type Manifest map[string]Entry
+
+// Scan produces a Manifest of the working tree rooted at root without writing
+// anything to the object store: each file's id is computed, not stored. It is
+// the read-only twin of Snapshot and applies the identical skip rules, so a file
+// Scan reports is exactly a file a commit would record. skipped lists paths that
+// cannot be represented (symlinks, special files, unrepresentable names),
+// matching Snapshot.
+func Scan(root string) (Manifest, []string, error) {
+	m := make(Manifest)
+	var skipped []string
+	if err := scanDir(root, root, m, &skipped); err != nil {
+		return nil, nil, err
+	}
+	return m, skipped, nil
+}
+
+// scanDir records every representable file under dir into m, recursing into
+// subdirectories. Its skip decisions mirror snapshotDir exactly.
+func scanDir(root, dir string, m Manifest, skipped *[]string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == repo.MetaDir {
+			continue // never scan the repository's own metadata
+		}
+		full := filepath.Join(dir, name)
+
+		if unrepresentableName(name) {
+			*skipped = append(*skipped, relOrFull(root, full))
+			continue
+		}
+
+		switch typ := entry.Type(); {
+		case typ.IsDir():
+			if err := scanDir(root, full, m, skipped); err != nil {
+				return err
+			}
+		case typ.IsRegular():
+			content, err := os.ReadFile(full)
+			if err != nil {
+				return err
+			}
+			mode, err := fileMode(full)
+			if err != nil {
+				return err
+			}
+			m[relOrFull(root, full)] = Entry{Mode: mode, ID: objects.ID(objects.KindBlob, content)}
+		default:
+			*skipped = append(*skipped, relOrFull(root, full))
+		}
+	}
+	return nil
+}
+
+// TreeManifest flattens a stored tree (and its subtrees) into a Manifest keyed
+// by path relative to the tree root. It is the committed-history twin of Scan,
+// so kit status and kit diff can compare the working tree against a commit as
+// two Manifests. The tree id must reference a stored tree object.
+func TreeManifest(store *objects.Store, treeID string) (Manifest, error) {
+	m := make(Manifest)
+	if err := flattenTree(store, treeID, "", m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// flattenTree reads the tree treeID and records its blob entries into m under
+// prefix, recursing into subtrees so the resulting Manifest is flat.
+func flattenTree(store *objects.Store, treeID, prefix string, m Manifest) error {
+	kind, content, err := store.Read(treeID)
+	if err != nil {
+		return err
+	}
+	if kind != objects.KindTree {
+		return fmt.Errorf("object %s is a %s, not a tree", treeID, kind)
+	}
+	entries, err := objects.DecodeTree(content)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		path := e.Name
+		if prefix != "" {
+			path = prefix + "/" + e.Name
+		}
+		switch e.Kind {
+		case objects.KindTree:
+			if err := flattenTree(store, e.ID, path, m); err != nil {
+				return err
+			}
+		case objects.KindBlob:
+			m[path] = Entry{Mode: e.Mode, ID: e.ID}
+		}
+	}
+	return nil
 }

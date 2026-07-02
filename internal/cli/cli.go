@@ -61,6 +61,7 @@ type Command struct {
 // registry lists every available command in display order.
 var registry = []*Command{
 	initCmd,
+	statusCmd,
 	commitCmd,
 	logCmd,
 	undoCmd,
