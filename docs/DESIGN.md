@@ -157,6 +157,33 @@ A fast-forward, by contrast, advances the *current branch's tip* (`main`: A -> C
 Undo needs no new logic: its op-agnostic machinery reverses the recorded `{Ref: main, Old: A, New: C}` by moving the ref back to A without touching the working tree.
 The result mirrors undoing a commit exactly - `main` returns to A, the merged content stays in the working tree as uncommitted work, and nothing is lost - and `kit redo` re-applies the fast-forward the same way.
 
+### The three-way merge engine
+
+The **Diverged** case above needs a genuine three-way merge, and its hardest part - reconciling the *content* of a file both branches edited - is built as a standalone engine in `internal/merge`, ahead of the porcelain that will drive it.
+This is the same rhythm as `internal/textdiff` and `history.MergeBase`: a pure, exhaustively tested algorithm before any wiring.
+
+`merge.Merge3(base, ours, theirs)` performs the classic diff3 reconciliation on one file, given its three versions as line sequences: the common ancestor (`base`), the current branch (`ours`), and the branch being merged (`theirs`).
+It decides the merged content region by region.
+Using the same Myers matching `kit diff` relies on, it finds which `base` lines survive unchanged in `ours` and which survive unchanged in `theirs`; a line unchanged in *both* is a synchronization point, a stable anchor shared by all three versions.
+Between two consecutive anchors lies one region per version, and that triple is reconciled by a simple rule: if `ours` equals `base` there, only `theirs` changed it, so `theirs` wins; if `theirs` equals `base`, `ours` wins; if `ours` equals `theirs`, both made the same change and it wins; otherwise the two sides disagree and the region is a **conflict**.
+This is exactly the merge a developer expects - two people editing different parts of a file merge silently, and only a true overlap stops to ask.
+
+Because an anchor must be unchanged on *both* sides, two edits with no surviving common line between them fall into a single region and conflict together, even when the edited lines are merely adjacent rather than overlapping.
+That is the conservative, correct diff3 behavior, and it is pinned by a test so a later refinement is a deliberate choice rather than an accident.
+
+This gives the engine a strong safety property: it can over-conflict but can never silently mismerge.
+Every clean region is locally correct no matter how the anchors were chosen, because an anchor is a line genuinely shared by all three versions and one of the three clean rules provably holds; concatenating locally-correct regions separated by shared lines is globally correct.
+So the worst failure mode is a spurious conflict a human then resolves, never corrupted content presented as a clean merge.
+
+The engine returns *structured* chunks (each either clean merged lines or a conflict carrying all three sides), and a separate `Result.Render` inserts the git-style `<<<<<<<` / `=======` / `>>>>>>>` markers with caller-supplied branch labels.
+Keeping the markers out of the merge logic is deliberate: the branch-name labels belong to the porcelain, and the engine stays a pure function of its three inputs.
+Like the differ, the engine is agnostic about what a "line" is - it compares opaque strings - so the porcelain feeds it the same physical lines (each carrying its trailing newline) `kit diff` uses, and the merged output concatenates back to exact file bytes, consistent with blob ids.
+Content is all this layer reconciles: binary files (never fed to a line merge), file modes, and whole-path additions or deletions are the tree-level merge's concern, layered on top of this.
+
+Its correctness rests on discriminating property tests rather than fixed examples, which pass even a subtly wrong implementation.
+The load-bearing one is a reconstruction analog of the differ's: over thousands of generated triples, when only one side changed `base` the merge must reproduce that side's content *exactly* with no conflict, which catches any region-slicing off-by-one.
+A symmetry property asserts that swapping `ours` and `theirs` yields the same conflicts with the two sides mirrored.
+
 ### Committing without an index
 
 `kit commit` is the porcelain that realizes the two-state model.
@@ -270,7 +297,8 @@ Implemented:
 - `kit branch -d`: deletes a branch, journaled so `kit undo` restores it at exactly the commit it held - kit's answer to git's lossy `-d`/`-D` split and reflog recovery. It refuses to delete the current branch, and, uniquely among journaled operations, writes its journal entry *before* removing the ref and aborts if that write fails, because the branch's recoverability lives entirely in that entry (see *Deleting a branch, safely* above).
 - `kit journal`: a read-only browser for the operation log, newest first - kit's honest answer to git's `reflog`. It shows every recorded operation (including undos), marks the entry a fresh `kit undo` would reverse, and labels already-undone entries. The marker and labels are driven by the same `journal.Target`/`journal.Undone` functions undo consults, so the view can never disagree with what undo does (see *Browsing the journal* above).
 - `kit redo`: re-applies the forward operation the most recent undo reversed, completing the undo/redo pair - moving a branch pointer without touching the working tree, and refusing when a ref has moved. It needs no separate bookkeeping model: `journal.Undone` became *net* (an undo adds a seq, a redo removes it), so a redone operation is simply live again and re-targeted by the ordinary `kit undo` walk (see *Redoing an undo* above).
-- `kit merge` (fast-forward and up-to-date): joins another branch into the current one. It reads the commit graph through `history.IsAncestor` (a DAG-correct ancestry walk) to classify the merge: already-up-to-date is a no-op, a fast-forward advances the current branch and materializes its snapshot (refusing a dirty tree like `kit switch`), and a genuine divergence is refused because the three-way merge is still on the roadmap. Unlike `kit switch`, a fast-forward is journaled - it advances the current branch's tip, a history change of the same kind as a commit - so `kit undo` reverses it by moving the ref back without touching the working tree (see *Merging branches* above).
+- `kit merge` (fast-forward and up-to-date): joins another branch into the current one. It reads the commit graph through `history.IsAncestor` (a DAG-correct ancestry walk) to classify the merge: already-up-to-date is a no-op, a fast-forward advances the current branch and materializes its snapshot (refusing a dirty tree like `kit switch`), and a genuine divergence is refused because the three-way merge porcelain is still on the roadmap. Unlike `kit switch`, a fast-forward is journaled - it advances the current branch's tip, a history change of the same kind as a commit - so `kit undo` reverses it by moving the ref back without touching the working tree (see *Merging branches* above).
+- The three-way merge engine (`internal/merge`): `Merge3` performs the classic diff3 line-level reconciliation of one file's three versions (base, ours, theirs), and `Result.Render` renders git-style conflict markers with caller-supplied labels. It is a pure, structured-output function built ahead of the diverged-merge porcelain, guarded by a reconstruction property test (when one side is unchanged, the merge reproduces the other exactly) and a symmetry property (see *The three-way merge engine* above).
 
 ### Diff is byte-consistent with status by construction
 
@@ -281,7 +309,7 @@ The "no newline at end of file" marker is a rendering detail applied after the c
 
 Next, in dependency order:
 
-1. The three-way case of `kit merge` (joining two *diverged* branches into a merge commit, which the multi-parent commit format already anticipates). Fast-forward and up-to-date merges are done, and the merge base is now found by `history.MergeBase` (the best common ancestor(s): the maximal common ancestors, git's definition - a single point for a clean divergence, more than one for a criss-cross, and an empty result, distinct from up-to-date, when two branches share no history). What remains is a three-way tree merge that reconciles both sides against that base, conflict handling, and writing the two-parent merge commit.
+1. The three-way case of `kit merge` (joining two *diverged* branches into a merge commit, which the multi-parent commit format already anticipates). Fast-forward and up-to-date merges are done; the merge base is found by `history.MergeBase` (the best common ancestor(s): the maximal common ancestors, git's definition - a single point for a clean divergence, more than one for a criss-cross, and an empty result, distinct from up-to-date, when two branches share no history); and the per-file content merge is done by `internal/merge` (diff3, with conflict-marker rendering). What remains is the *tree-level* merge that reconciles the two branches' manifests against the base - deciding, per path, add/delete/modify and mode, routing both-modified text files through `merge.Merge3` and both-modified binaries to a whole-file conflict - and the porcelain that writes the merged blobs and trees, materializes the working tree (writing conflict markers and stopping, since kit has no index to record mid-merge state), and writes the two-parent merge commit. One wrinkle the porcelain must handle before calling `Merge3`, which takes a single base: a criss-cross history yields more than one merge base, so those must first be reduced to one (git's recursive-merge approach merges the bases into a synthetic base).
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
 3. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
 4. A directory/file-conflict guard at branch creation (matching git), so `feature` and `feature/login` cannot be attempted at once and restoring a deleted branch never hits a cryptic namespace-conflict error.
