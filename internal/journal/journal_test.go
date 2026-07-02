@@ -70,6 +70,37 @@ func TestTarget(t *testing.T) {
 	}
 }
 
+// TestUndoneMatchesTarget verifies the two functions kit journal and kit undo
+// share stay consistent: the entry Target picks is never one Undone reports as
+// reversed, and Undone holds exactly the seqs the undo entries name. Because both
+// read the same Undone set, the journal's "undone" labels and its "next undo"
+// marker can never contradict what undo actually does.
+func TestUndoneMatchesTarget(t *testing.T) {
+	const ref = "refs/heads/main"
+	entries := []Entry{
+		commit(1, ref, "", "A"),
+		commit(2, ref, "A", "B"),
+		undo(3, 2),
+		commit(4, ref, "A", "C"),
+	}
+
+	undone := Undone(entries)
+	if len(undone) != 1 || !undone[2] {
+		t.Fatalf("Undone = %v, want {2}", undone)
+	}
+
+	target, ok := Target(entries)
+	if !ok {
+		t.Fatal("expected a target")
+	}
+	if target.Seq != 4 {
+		t.Errorf("Target seq = %d, want 4 (newest not-undone)", target.Seq)
+	}
+	if undone[target.Seq] {
+		t.Errorf("Target seq %d is also reported undone; the two must never overlap", target.Seq)
+	}
+}
+
 // TestReadMissingIsEmpty verifies that an absent journal is not an error - it is
 // the state of a repository that has recorded no operations yet.
 func TestReadMissingIsEmpty(t *testing.T) {

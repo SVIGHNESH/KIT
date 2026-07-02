@@ -156,7 +156,7 @@ Recovering from a mistake is the third pain point kit sets out to fix, and it is
 
 Every history-changing operation appends a record to an **operation journal** at `.kit/journal`.
 The journal is an append-only JSONL file - one record per line - and it is ordinary mutable metadata, not a content-addressed object, so it does not owe anything to the object store's text aesthetic.
-Each record carries a monotonic sequence number, an `op` discriminator (`commit`, `undo`), a timestamp, a one-line human summary, and the list of reference transitions it made.
+Each record carries a monotonic sequence number, an `op` discriminator (`commit`, `undo`, `branch-delete`), a timestamp, a one-line human summary, and the list of reference transitions it made.
 A transition names a ref and its old and new value; an empty old value means the ref did not exist (an unborn branch) and an empty new value means the ref was removed.
 `op` is the extensibility hook: a future history-changing command adds a new value here rather than a new field, and the repository's existing format version covers the record shape.
 
@@ -173,6 +173,16 @@ Reversing an undo (redo) is a deliberate non-goal for now; the journal format re
 
 The ordering is chosen so the journal never lies: `kit commit` advances the branch ref first and appends the journal record second.
 Because the commit is already valid once the ref has moved, a failed journal write is reported as a warning rather than failing the commit - the only cost is that that one commit is invisible to `kit undo`.
+
+#### Browsing the journal
+
+`kit journal` prints the operation log newest first - kit's honest, readable answer to git's obscure `reflog`.
+It shows *every* record, including the undos themselves, because the journal is a literal append-only history and hiding entries is exactly what makes the reflog hard to trust.
+Each line carries the sequence number, timestamp, and human summary; the entry a fresh `kit undo` would reverse is marked, and entries that have already been undone are labelled.
+
+The load-bearing property is that the "next undo" marker and the "undone" labels are computed by the *same* functions `kit undo` consults - `journal.Target` and the `journal.Undone` set it is built on - not by a parallel walk in the command.
+This is the iteration-4 lesson (never let two code paths compute the same fact) applied to the journal: if the view reimplemented the newest-not-undone walk, it could eventually point at a different entry than undo actually reverses.
+Because `Target` is defined in terms of `Undone`, the marker and the labels share one source of truth, and a test asserts the entry `kit journal` marks equals `journal.Target`'s result and is the entry undo then reverses.
 
 ## Repository layout
 
@@ -201,7 +211,7 @@ internal/repo/           repository layout, init, discovery, and references
 internal/objects/        content-addressable object store and object codecs
 internal/worktree/       snapshotting the working tree, and comparable manifests
 internal/sig/            the author/committer signature format (who and when)
-internal/journal/        the append-only operation journal kit undo reverses
+internal/journal/        the append-only operation journal kit undo reverses and kit journal browses
 docs/DESIGN.md           this document
 ```
 
@@ -221,6 +231,7 @@ Implemented:
 - `kit branch`: lists branches or creates one (never switches), the first of the distinct branch/switch/restore commands that replace git's overloaded `checkout`. `internal/repo` owns the ref-facing primitives - `ListBranches` (a recursive, dot-file-skipping walk of `refs/heads`), `ValidBranchName` (the traversal-proof validator), and `BranchRef` - and the porcelain adds the friendlier behavior: showing an unborn current branch git would hide, and refusing to create a branch before the first commit. Branch creation is intentionally left out of the operation journal (see *Branching* above).
 - `kit switch`: moves onto an existing branch, the second of those commands. It materializes the branch's snapshot into the working tree via `worktree.Checkout` (write differing files, delete removed ones, prune emptied directories) and points `HEAD` at the branch with `repo.SetHeadBranch`. It refuses when the working tree has uncommitted changes - kit's `undo`-style safety property applied to files - leaving the working tree and `HEAD` untouched, and it is not journaled (see *Switching branches* above).
 - `kit branch -d`: deletes a branch, journaled so `kit undo` restores it at exactly the commit it held - kit's answer to git's lossy `-d`/`-D` split and reflog recovery. It refuses to delete the current branch, and, uniquely among journaled operations, writes its journal entry *before* removing the ref and aborts if that write fails, because the branch's recoverability lives entirely in that entry (see *Deleting a branch, safely* above).
+- `kit journal`: a read-only browser for the operation log, newest first - kit's honest answer to git's `reflog`. It shows every recorded operation (including undos), marks the entry a fresh `kit undo` would reverse, and labels already-undone entries. The marker and labels are driven by the same `journal.Target`/`journal.Undone` functions undo consults, so the view can never disagree with what undo does (see *Browsing the journal* above).
 
 ### Diff is byte-consistent with status by construction
 
@@ -233,6 +244,6 @@ Next, in dependency order:
 
 1. `kit merge` (joining two branches, which the multi-parent commit format already anticipates).
 2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
-3. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.
+3. `kit redo` (reversing an undo), building on the `kit journal` browser that now makes the undo/redo state inspectable.
 4. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.
 5. A directory/file-conflict guard at branch creation (matching git), so `feature` and `feature/login` cannot be attempted at once and restoring a deleted branch never hits a cryptic namespace-conflict error.

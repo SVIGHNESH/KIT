@@ -114,6 +114,21 @@ func Append(path string, e Entry) (Entry, error) {
 	return e, nil
 }
 
+// Undone returns the set of sequence numbers that have been reversed by an undo.
+// An undo entry names the sequence it reversed in Undoes, so a seq is undone
+// exactly when some OpUndo entry points at it. This is the single source of truth
+// both Target (which never re-targets an undone op) and kit journal (which marks
+// undone entries) read, so the two can never disagree about what has been undone.
+func Undone(entries []Entry) map[int]bool {
+	undone := make(map[int]bool)
+	for _, e := range entries {
+		if e.Op == OpUndo {
+			undone[e.Undoes] = true
+		}
+	}
+	return undone
+}
+
 // Target returns the operation a fresh kit undo would reverse: the most recent
 // forward operation that has not already been undone. It returns ok false when
 // there is nothing left to undo.
@@ -122,12 +137,7 @@ func Append(path string, e Entry) (Entry, error) {
 // backward through history), not the undo itself: undo records are never
 // targets. Reversing an undo (redo) is deliberately out of scope for now.
 func Target(entries []Entry) (Entry, bool) {
-	undone := make(map[int]bool)
-	for _, e := range entries {
-		if e.Op == OpUndo {
-			undone[e.Undoes] = true
-		}
-	}
+	undone := Undone(entries)
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		if e.Op == OpUndo || undone[e.Seq] {
