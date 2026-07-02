@@ -240,6 +240,74 @@ func TreeManifest(store *objects.Store, treeID string) (Manifest, error) {
 	return m, nil
 }
 
+// WriteManifest writes a flat Manifest back into the object store as a tree of
+// nested tree objects and returns the id of the root tree. It is the inverse of
+// TreeManifest: for any manifest m derived from a stored tree,
+// TreeManifest(store, WriteManifest(store, m)) reproduces m. It is what turns
+// the merged Manifest that MergeManifests produces into the tree a merge commit
+// records - the last primitive between the tree-level merge and the porcelain.
+//
+// Only the tree objects are written here. Every entry's blob is assumed already
+// present in the store, which holds for both of WriteManifest's callers:
+// Snapshot writes each blob as it walks, and MergeManifests writes every merged
+// or conflict-marker blob before returning its manifest. WriteManifest therefore
+// never needs to read blob content - a tree entry references a blob by id alone.
+// An empty manifest yields the empty string, matching Snapshot's "nothing to
+// record" tree id (and callers must not hand "" to TreeManifest).
+//
+// Contract: the manifest must be free of file/directory (D/F) conflicts - no key
+// may be a strict path-prefix of another (e.g. both "a" and "a/b"). Such a
+// manifest cannot be encoded as a tree (a directory cannot hold a file and a
+// subdirectory of the same name), and WriteManifest surfaces it as EncodeTree's
+// duplicate-name error rather than corrupting the tree. This never arises from a
+// single committed tree, but MergeManifests can synthesize it by taking a
+// one-sided add of "a" from one branch and a one-sided add of "a/b" from the
+// other; detecting that D/F conflict before calling WriteManifest is the
+// porcelain's job, not this primitive's.
+func WriteManifest(store *objects.Store, m Manifest) (string, error) {
+	// Partition this level's keys into direct files (a single path component)
+	// and subdirectories (a component followed by a remainder), then recurse into
+	// each subdirectory. The remainder is re-keyed so the recursion sees a
+	// manifest rooted at that subdirectory.
+	files := make(map[string]Entry)
+	subdirs := make(map[string]Manifest)
+	for path, e := range m {
+		if i := strings.IndexByte(path, '/'); i >= 0 {
+			dir, rest := path[:i], path[i+1:]
+			if subdirs[dir] == nil {
+				subdirs[dir] = make(Manifest)
+			}
+			subdirs[dir][rest] = e
+		} else {
+			files[path] = e
+		}
+	}
+
+	var entries []objects.TreeEntry
+	for name, e := range files {
+		entries = append(entries, objects.TreeEntry{Mode: e.Mode, Kind: objects.KindBlob, ID: e.ID, Name: name})
+	}
+	for name, sub := range subdirs {
+		id, err := WriteManifest(store, sub)
+		if err != nil {
+			return "", err
+		}
+		// A sub-manifest only exists because a path was routed into it, so it is
+		// never empty and id is never "". EncodeTree sorts entries by name, so
+		// the append order here does not affect the resulting id.
+		entries = append(entries, objects.TreeEntry{Mode: objects.ModeDir, Kind: objects.KindTree, ID: id, Name: name})
+	}
+
+	if len(entries) == 0 {
+		return "", nil
+	}
+	encoded, err := objects.EncodeTree(entries)
+	if err != nil {
+		return "", err
+	}
+	return store.Write(objects.KindTree, encoded)
+}
+
 // flattenTree reads the tree treeID and records its blob entries into m under
 // prefix, recursing into subtrees so the resulting Manifest is flat.
 func flattenTree(store *objects.Store, treeID, prefix string, m Manifest) error {
