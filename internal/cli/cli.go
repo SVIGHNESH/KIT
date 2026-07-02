@@ -62,6 +62,7 @@ type Command struct {
 var registry = []*Command{
 	initCmd,
 	statusCmd,
+	diffCmd,
 	commitCmd,
 	logCmd,
 	undoCmd,

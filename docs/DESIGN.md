@@ -157,10 +157,18 @@ Implemented:
 - `kit log`: walks the first-parent chain from `HEAD`, newest first, printing each commit with its author and date. The author/committer line format lives in one place (`internal/sig`), so what a commit writes is exactly what the log parses back.
 - The operation journal (`internal/journal`) and `kit undo`: every commit records the ref move it made, and `kit undo` safely reverses the most recent operation - moving a branch pointer back without ever touching the working tree, and refusing when a ref has moved out from under the journaled op.
 - `kit status`: a single list of what differs between the working tree and the last commit (`new`, `modified`, `deleted`), not git's staged/unstaged/untracked split. It is built on two comparable *manifests* - a flat `path -> {mode, id}` view. `worktree.Scan` produces one from the working tree (read-only: it computes ids without writing), and `worktree.TreeManifest` produces one from a committed tree. `Scan` is the read-only twin of `Snapshot` and shares its skip rules, and a pinned invariant test asserts `Scan` and `Snapshot` agree - so status can never claim a file that a commit would not capture, or vice versa.
+- `kit diff`: the content of each change status reports, rendered as a unified diff. It reuses the very same `committedManifest`/`diffManifests` comparison status does, so the two commands can never disagree about which files changed (a first-class test asserts the set of paths `diff` prints a section for equals status's change set). The line differ lives in its own package, `internal/textdiff`, implementing Myers' O(ND) algorithm; its correctness is guarded not by a pinned output (which would be circular for a diff algorithm) but by a property test asserting the edit script reconstructs both inputs, over thousands of generated pairs. Added and deleted files diff against `/dev/null`, a mode-only change prints only its mode lines, and a binary file (detected by a NUL byte) is reported without a body.
+
+### Diff is byte-consistent with status by construction
+
+A subtle trap in any diff porcelain is that its notion of "shows a change" can drift from status's notion of "is changed" - e.g. status flags a file whose blob id differs, but the differ decides there is nothing visible to show.
+kit avoids this by feeding the differ *physical lines that retain their trailing newline*: two files tokenize to the same line sequence exactly when their bytes are identical, which is exactly when their blob ids (and so status's verdict) are identical.
+Adding or removing a final newline is therefore a real, visible change, not a silent disagreement.
+The "no newline at end of file" marker is a rendering detail applied after the comparison, so it never influences what counts as a change.
 
 Next, in dependency order:
 
-1. `kit diff` (the content of each change, reusing the same manifests).
-2. Branching and switching as distinct commands; `kit merge`.
-3. Selective commits (`kit commit <paths>`), committing on a detached `HEAD`, and symlinks as a first-class object kind.
-4. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.
+1. Branching and switching as distinct commands; `kit merge`.
+2. Selective commits (`kit commit <paths>`) and a path-scoped `kit diff <paths>`, committing on a detached `HEAD`, and symlinks as a first-class object kind.
+3. `kit redo` (reversing an undo) and a `kit journal` command to browse the operation log.
+4. A `.kitignore` mechanism so build artifacts do not clutter `kit status` and `kit diff`.

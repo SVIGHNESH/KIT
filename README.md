@@ -11,7 +11,7 @@ It keeps the parts of git that work well - content-addressable storage and immut
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full rationale and object model.
 
-> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit log`, and a journaled `kit undo` are in place; `kit diff` and branching are on the roadmap.
+> Status: early. The object store, an index-free `kit commit`, `kit status`, `kit diff`, `kit log`, and a journaled `kit undo` are in place; branching is on the roadmap.
 
 ## Build
 
@@ -50,6 +50,10 @@ staged, unstaged, and untracked changes. Because there is no index, there is onl
 one question to answer: does this file match the last commit? It is read-only and
 writes nothing to the object store.
 
+`kit diff` shows the actual content of those changes as a unified diff - the same familiar `---`/`+++`/`@@` format git and `patch` use, so existing tools and eyes read it unchanged.
+It diffs exactly the files `kit status` lists (they share one comparison), reports added and deleted files against `/dev/null`, notes a mode-only change without a spurious body, and skips a line diff for binary files.
+Because kit compares physical lines that carry their trailing newline, even adding or removing a file's final newline shows up as a real change.
+
 `kit undo` reverses the most recent history-changing operation. Undoing a commit
 only moves a branch pointer back - it never touches your working tree, so it
 cannot lose work the way `git reset --hard` can. If the branch has moved on since
@@ -62,6 +66,7 @@ that operation, undo refuses rather than discard the newer state. A second
 | --- | --- |
 | `kit init [dir]` | Create an empty kit repository |
 | `kit status` | Show what has changed since the last commit |
+| `kit diff` | Show the content of changes since the last commit |
 | `kit commit -m <message>` | Record the working tree as a new commit |
 | `kit log` | Show the commit history of the current branch |
 | `kit undo` | Safely reverse the most recent history-changing operation |
